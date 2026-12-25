@@ -22,6 +22,7 @@
         button:disabled { opacity: .5; cursor: not-allowed; }
         .secondary { background: #343643; color: #fff; }
         label.field { display: block; font-size: .9rem; margin: 18px 0 8px; }
+        .track-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
         .submit { width: 100%; margin-top: 20px; }
         .notice { padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; background: #403322; }
         .success { background: #183b2c; }
@@ -31,6 +32,7 @@
         .choice { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
         .choice input { width: auto; accent-color: #e5a944; }
         #seed-selection .choice span { overflow-wrap: anywhere; }
+        #seed-suggestions button { display: block; width: 100%; text-align: left; margin-top: 6px; overflow-wrap: anywhere; }
         .creation-status { display: flex; align-items: flex-start; gap: 12px; margin-top: 16px; }
         .creation-status[hidden] { display: none; }
         .spinner { flex: 0 0 20px; width: 20px; height: 20px; border: 3px solid #6f6045; border-top-color: #f1b85d; border-radius: 50%; animation: spin .8s linear infinite; }
@@ -39,6 +41,7 @@
         @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
         #seed-results button { display: block; width: 100%; text-align: left; margin-top: 6px; overflow-wrap: anywhere; }
         @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } main { padding: 28px 16px; } }
+        @media (max-width: 400px) { .track-settings { grid-template-columns: 1fr; gap: 0; } }
     </style>
 </head>
 <body>
@@ -78,23 +81,30 @@
                     <select id="library" name="library" required>
                         @foreach ($libraries as $library)<option value="{{ $library['key'] }}" @selected((string) old('library', $libraries[0]['key']) === (string) $library['key'])>{{ $library['title'] }}</option>@endforeach
                     </select>
-                    <label class="field" for="rating">Minimum track rating</label>
-                    <select id="rating" name="rating">
-                        <option value="">Any rating</option>
-                        @for ($rating = 1; $rating <= 10; $rating++)<option value="{{ $rating }}" @selected((string) old('rating') === (string) $rating)>{{ $rating / 2 }} stars</option>@endfor
-                    </select>
-                    <label class="field" for="limit">Maximum tracks</label>
-                    <input id="limit" name="limit" type="number" min="1" max="500" required value="{{ old('limit', 50) }}">
-                    <label class="field" for="seed-search">Seed tracks (select at least one)</label>
-                    <div class="search"><input id="seed-search" type="search" placeholder="Search track titles" minlength="2"><button type="button" id="search-button" class="secondary">Search</button></div>
-                    <div id="seed-results" aria-live="polite"></div>
-                    <div id="seed-selection" aria-live="polite"></div>
+                    <div class="track-settings">
+                        <div>
+                            <label class="field" for="rating">Minimum track rating</label>
+                            <select id="rating" name="rating">
+                                <option value="">Any rating</option>
+                                @for ($rating = 1; $rating <= 10; $rating++)<option value="{{ $rating }}" @selected((string) old('rating') === (string) $rating)>{{ $rating / 2 }} stars</option>@endfor
+                            </select>
+                        </div>
+                        <div>
+                            <label class="field" for="limit">Maximum tracks</label>
+                            <input id="limit" name="limit" type="number" min="1" max="500" required value="{{ old('limit', 50) }}">
+                        </div>
+                    </div>
                     <label class="field" for="sonic-distance">Maximum sonic distance</label>
                     <select id="sonic-distance" name="sonic_distance">
                         @foreach (['0.25' => '0.25 - closest', '0.35' => '0.35 - close', '0.5' => '0.50 - broader (default)', '1.0' => '1.00 - widest'] as $distance => $label)
                             <option value="{{ $distance }}" @selected((string) old('sonic_distance', '0.5') === (string) $distance)>{{ $label }}</option>
                         @endforeach
                     </select>
+                    <label class="field" for="seed-search">Seed tracks (select at least one)</label>
+                    <div class="search"><input id="seed-search" type="search" placeholder="Search track titles" minlength="2"><button type="button" id="search-button" class="secondary">Search</button></div>
+                    <div id="seed-results" aria-live="polite"></div>
+                    <div id="seed-selection" aria-live="polite"></div>
+                    <div id="seed-suggestions" aria-live="polite"></div>
                     <p class="muted">Mixie combines sonic matches with tracks sharing any seed genre or mood. Seeds are excluded. Lower distances are more similar; sonic matches require Plex sonic analysis. The resulting regular playlist does not update automatically.</p>
                     @if (session('overwrite_candidate'))
                         <div class="notice">
@@ -123,13 +133,15 @@
 (() => {
     const library = document.getElementById('library');
     const results = document.getElementById('seed-results');
+    const suggestions = document.getElementById('seed-suggestions');
     const search = document.getElementById('seed-search');
+    const sonicDistance = document.getElementById('sonic-distance');
     const create = document.getElementById('create');
     const form = document.getElementById('playlist-form');
     const creationStatus = document.getElementById('creation-status');
     const creationSpinner = document.getElementById('creation-spinner');
     const creationMessage = document.getElementById('creation-message');
-    let searchRequest = 0, submitting = false;
+    let searchRequest = 0, suggestionRequest = 0, submitting = false;
     const oldSeeds = @json(old('seeds', []));
     const oldLabels = @json(old('seed_labels', []));
     let seeds = Array.isArray(oldSeeds) ? oldSeeds.map((id, index) => ({id, label: Array.isArray(oldLabels) && typeof oldLabels[index] === 'string' ? oldLabels[index] : id})).filter(item => typeof item.id === 'string' && /^\d+$/.test(item.id)) : [];
@@ -149,10 +161,56 @@
             const remove = document.createElement('button');
             remove.type = 'button'; remove.className = 'secondary'; remove.textContent = 'Remove';
             remove.setAttribute('aria-label', 'Remove ' + selected.label);
-            remove.addEventListener('click', () => { seeds = seeds.filter(item => item.id !== selected.id); renderSeeds(); });
+            remove.addEventListener('click', () => {
+                seeds = seeds.filter(item => item.id !== selected.id);
+                renderSeeds();
+                loadSuggestions();
+            });
             row.append(id, label, text, remove); selection.append(row);
         }
         create.disabled = seeds.length === 0;
+    }
+
+    async function loadSuggestions(seedId = seeds.length ? seeds[seeds.length - 1].id : null) {
+        const request = ++suggestionRequest;
+        suggestions.replaceChildren();
+        if (!seedId) return;
+        suggestions.textContent = 'Finding similar tracks...';
+        try {
+            const query = new URLSearchParams({library: library.value, seed: seedId, sonic_distance: sonicDistance.value});
+            const response = await fetch('{{ route('seed-suggestions') }}?' + query, {headers: {'Accept': 'application/json'}});
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || 'Could not load sonic suggestions. Try again.');
+            if (request !== suggestionRequest) return;
+            const available = data.filter(track => !seeds.some(item => item.id === track.id));
+            suggestions.replaceChildren();
+            if (!available.length) {
+                suggestions.textContent = 'No new sonic suggestions found.';
+                return;
+            }
+            const heading = document.createElement('p');
+            heading.className = 'muted';
+            heading.textContent = 'Sonic suggestions';
+            suggestions.append(heading);
+            for (const track of available) {
+                const button = document.createElement('button');
+                button.type = 'button'; button.className = 'secondary';
+                button.textContent = '+ ' + track.title + ' — ' + track.artist + ' · ' + track.album;
+                button.addEventListener('click', () => {
+                    if (seeds.some(item => item.id === track.id)) return;
+                    if (seeds.length >= 20) {
+                        suggestions.textContent = 'Select at most 20 seed tracks.';
+                        return;
+                    }
+                    seeds.push({id: track.id, label: button.textContent.slice(2)});
+                    renderSeeds();
+                    loadSuggestions(track.id);
+                });
+                suggestions.append(button);
+            }
+        } catch (error) {
+            if (request === suggestionRequest) suggestions.textContent = error.message;
+        }
     }
 
     async function searchSeeds() {
@@ -184,7 +242,9 @@
                         return;
                     }
                     seeds.push({id: track.id, label: button.textContent});
-                    results.replaceChildren(); renderSeeds();
+                    results.replaceChildren();
+                    renderSeeds();
+                    loadSuggestions(track.id);
                 });
                 results.append(button);
             }
@@ -222,10 +282,12 @@
     });
     search.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); searchSeeds(); } });
     library.addEventListener('change', () => {
-        ++searchRequest; seeds = []; search.value = ''; results.replaceChildren();
+        ++searchRequest; ++suggestionRequest; seeds = []; search.value = ''; results.replaceChildren(); suggestions.replaceChildren();
         renderSeeds();
     });
+    sonicDistance.addEventListener('change', () => loadSuggestions());
     renderSeeds();
+    if (seeds.length) loadSuggestions();
 })();
 </script>
 @endif

@@ -53,6 +53,25 @@ class PlaylistController extends Controller
         }
     }
 
+    public function suggestions(Request $request, Plex $plex)
+    {
+        $data = $request->validate([
+            'library' => ['required', 'string', 'regex:/^[0-9]+$/'],
+            'seed' => ['required', 'string', 'regex:/^[0-9]+$/'],
+            'sonic_distance' => ['nullable', 'in:0.25,0.35,0.5,1.0'],
+        ]);
+
+        try {
+            return response()->json($plex->suggestSeeds($data['library'], $data['seed'], (float) ($data['sonic_distance'] ?? 0.5)));
+        } catch (DomainException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 422);
+        } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            report($exception);
+
+            return response()->json(['message' => 'Could not load sonic suggestions from Plex. Check your connection and try again.'], 502);
+        }
+    }
+
     public function store(Request $request, Plex $plex)
     {
         $data = $request->validate([

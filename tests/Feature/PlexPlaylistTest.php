@@ -77,6 +77,50 @@ class PlexPlaylistTest extends TestCase
             && $request['title'] === 'Song' && $request['X-Plex-Container-Size'] == 20);
     }
 
+    public function test_suggests_a_small_set_of_nearby_tracks_as_seeds(): void
+    {
+        $this->fakePlex([
+            '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => [
+                ['ratingKey' => '42', 'type' => 'track', 'librarySectionID' => 1],
+                ['ratingKey' => '43', 'title' => 'Nearby Song', 'grandparentTitle' => 'Artist', 'parentTitle' => 'Album', 'type' => 'track', 'librarySectionID' => 1],
+                ['ratingKey' => '44', 'title' => 'Other Library', 'type' => 'track', 'librarySectionID' => 2],
+                ['ratingKey' => '45', 'title' => 'Not a track', 'type' => 'album', 'librarySectionID' => 1],
+            ]]]),
+        ]);
+
+        $this->getJson('/seed-suggestions?library=1&seed=42&sonic_distance=0.35')
+            ->assertOk()
+            ->assertExactJson([['id' => '43', 'title' => 'Nearby Song', 'artist' => 'Artist', 'album' => 'Album']]);
+
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), '/library/metadata/42/nearest')
+            && $request['limit'] == 8 && (float) $request['maxDistance'] === 0.35);
+    }
+
+    public function test_suggestions_reject_a_seed_from_another_library(): void
+    {
+        $this->fakePlex([
+            '*/library/metadata/44' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 2,
+            ]]]]),
+        ]);
+
+        $this->getJson('/seed-suggestions?library=1&seed=44')
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'The selected seed track is not in this music library.');
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/nearest'));
+    }
+
+    public function test_malformed_sonic_suggestions_are_reported_as_an_error(): void
+    {
+        $this->fakePlex([
+            '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => ['invalid track data']]]),
+        ]);
+
+        $this->getJson('/seed-suggestions?library=1&seed=42')
+            ->assertStatus(502)
+            ->assertJsonPath('message', 'Could not load sonic suggestions from Plex. Check your connection and try again.');
+    }
+
     public function test_multiple_seeds_expand_results_by_genre_and_mood_with_rating(): void
     {
         $this->fakePlex([

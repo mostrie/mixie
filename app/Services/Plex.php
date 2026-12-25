@@ -124,6 +124,51 @@ class Plex
         ], $container['Metadata'] ?? []);
     }
 
+    public function suggestSeeds(string $library, string $seed, float $sonicDistance): array
+    {
+        $metadata = $this->container('/library/metadata/'.$seed)['Metadata'] ?? null;
+        if (! is_array($metadata)) {
+            throw new RuntimeException('Plex returned an unexpected track response.');
+        }
+
+        $track = $metadata[0] ?? null;
+        if (! is_array($track) || ($track['type'] ?? null) !== 'track' || (string) ($track['librarySectionID'] ?? '') !== $library) {
+            throw new DomainException('The selected seed track is not in this music library.');
+        }
+
+        $container = $this->container('/library/metadata/'.$seed.'/nearest', [
+            'limit' => 8,
+            'maxDistance' => $sonicDistance,
+        ]);
+        $matches = $container['Metadata'] ?? null;
+        if (! is_array($matches)) {
+            throw new RuntimeException('Plex returned an unexpected sonic search response.');
+        }
+
+        $suggestions = [];
+        foreach ($matches as $match) {
+            if (! is_array($match)) {
+                throw new RuntimeException('Plex returned an unexpected sonic search response.');
+            }
+
+            $id = (string) ($match['ratingKey'] ?? '');
+            if (! preg_match('/^[0-9]+$/', $id) || $id === $seed
+                || ($match['type'] ?? null) !== 'track' || (string) ($match['librarySectionID'] ?? '') !== $library
+                || isset($suggestions[$id])) {
+                continue;
+            }
+
+            $suggestions[$id] = [
+                'id' => $id,
+                'title' => $match['title'] ?? 'Untitled',
+                'artist' => $match['grandparentTitle'] ?? 'Unknown artist',
+                'album' => $match['parentTitle'] ?? 'Unknown album',
+            ];
+        }
+
+        return array_values($suggestions);
+    }
+
     public function createPlaylist(string $title, string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance = 0.5, ?array $existing = null): int
     {
         $libraries = array_column($this->libraries(), 'key');

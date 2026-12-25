@@ -12,5 +12,6 @@ Route::middleware(RequireMixieLogin::class)->group(function () {
     Route::get('/', [PlaylistController::class, 'index'])->name('home');
     Route::get('/filters', [PlaylistController::class, 'filters'])->name('filters');
     Route::get('/seed-tracks', [PlaylistController::class, 'seeds'])->name('seeds');
+    Route::get('/seed-suggestions', [PlaylistController::class, 'suggestions'])->name('seed-suggestions');
     Route::post('/playlists', [PlaylistController::class, 'store'])->name('playlists.store');
 });
