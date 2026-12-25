@@ -1,0 +1,165 @@
+<script>
+    import Builder from './Builder.svelte';
+    import PlaylistEditor from './PlaylistEditor.svelte';
+    import { untrack } from 'svelte';
+    let { data } = $props();
+    const initial = untrack(() => data);
+    const csrf = document.querySelector('meta[name="csrf-token"]').content;
+    let playlists = $state(initial.playlists);
+    let editor = $state(initial.selectedPlaylist ? { playlist: initial.selectedPlaylist, items: initial.items, revision: initial.revision } : null);
+    let active = $state(initial.old.form_context === 'create' || initial.old.seeds?.length ? 'create' : (initial.selectedPlaylist || initial.playlistError ? 'edit' : 'search'));
+    let search = $state(''), busy = $state(false), loading = $state(false), locked = $state(false);
+    let message = $state(initial.success ?? ''), error = $state(initial.playlistError ?? ''), selectRequest = 0;
+    let userMenu;
+    let filtered = $derived(playlists.filter(playlist => (playlist.title ?? 'Untitled').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
+
+    function dismissUserMenu(event) {
+        if (userMenu?.open && !userMenu.contains(event.target)) userMenu.open = false;
+    }
+
+    function userMenuKey(event) {
+        if (event.key === 'Escape' && userMenu?.open && userMenu.contains(event.target)) {
+            userMenu.open = false;
+            userMenu.querySelector('summary').focus();
+        }
+    }
+
+    function url(template, playlist, item = '') {
+        return template.replace('__PLAYLIST__', encodeURIComponent(playlist)).replace('__ITEM__', encodeURIComponent(item));
+    }
+
+    async function request(target, options = {}) {
+        const response = await fetch(target, { cache: 'no-store', ...options, headers: { Accept: 'application/json', ...options.headers } });
+        if (response.redirected || !response.headers.get('content-type')?.includes('application/json')) {
+            throw new Error('Your session may have expired. Reload and sign in again.');
+        }
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.message || 'Plex request failed. Check Plex before retrying.');
+        return body;
+    }
+
+    function setLocation(id) {
+        const current = new URL(window.location.href);
+        if (id) current.searchParams.set('playlist', id);
+        else current.searchParams.delete('playlist');
+        current.searchParams.delete('focus_item');
+        window.history.replaceState(null, '', current);
+    }
+
+    async function selectPlaylist(id) {
+        if (busy) return;
+        const current = ++selectRequest;
+        loading = true; error = ''; message = '';
+        active = 'edit';
+        try {
+            const result = await request(url(data.routes.details, id));
+            if (current !== selectRequest) return;
+            editor = result; locked = false; setLocation(id);
+        } catch (exception) {
+            if (current !== selectRequest) return;
+            editor = null; error = exception.message;
+        } finally {
+            if (current === selectRequest) loading = false;
+        }
+    }
+
+    async function mutate(kind, item, fields) {
+        if (busy || loading || locked || !editor) return false;
+        busy = true; error = ''; message = '';
+        const id = String(editor.playlist.ratingKey);
+        const identity = { guid: editor.playlist.guid, title: editor.playlist.title, ...fields };
+        if (kind === 'item') identity.revision = editor.revision;
+        try {
+            const result = await request(url(data.routes[kind], id, item), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf },
+                body: JSON.stringify(identity),
+            });
+            if (kind === 'delete') {
+                playlists = playlists.filter(playlist => String(playlist.ratingKey) !== id);
+                editor = null; active = 'search'; setLocation(null);
+                message = result.message;
+                return true;
+            }
+            try {
+                editor = await request(url(data.routes.details, id));
+                playlists = playlists.map(playlist => String(playlist.ratingKey) === id ? { ...playlist, ...editor.playlist } : playlist);
+                message = result.message;
+                return true;
+            } catch (exception) {
+                locked = true;
+                error = 'The change was submitted, but the updated playlist could not be loaded. Reload it before making another change.';
+                return false;
+            }
+        } catch (exception) {
+            locked = true;
+            error = exception.message + ' Reload the playlist and check Plex before retrying.';
+            return false;
+        } finally {
+            busy = false;
+        }
+    }
+
+    function tabKey(event, index) {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const names = ['search', 'edit', 'create'];
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (index + (event.key === 'ArrowRight' ? 1 : -1) + 3) % 3;
+        active = names[next];
+        document.getElementById(names[next] + '-tab').focus();
+    }
+</script>
+
+<svelte:document onpointerdown={dismissUserMenu} onkeydown={userMenuKey} />
+
+<main>
+    <header class="topbar">
+        <div class="brand">
+            <div class="badge">Your music, your mix</div>
+            <h1>Mixie</h1>
+            <p>Build playlists from the music you love.</p>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Playlist sections">
+            {#each [{id: 'search', label: 'Search playlists'}, {id: 'edit', label: 'View and edit'}, {id: 'create', label: 'Create playlist'}] as tab, index}
+                <button type="button" class="secondary" role="tab" id={tab.id + '-tab'} aria-controls={tab.id + '-panel'} aria-selected={active === tab.id} tabindex={active === tab.id ? 0 : -1} onclick={() => active = tab.id} onkeydown={event => tabKey(event, index)}>{tab.label}</button>
+            {/each}
+        </div>
+        <details class="user-menu" bind:this={userMenu}>
+            <summary class="secondary" aria-label="User menu">Account</summary>
+            <form method="post" action={data.routes.logout}>
+                <input type="hidden" name="_token" value={csrf}>
+                <button class="secondary" type="submit">Sign out</button>
+            </form>
+        </details>
+    </header>
+    {#if data.connectionError}<div class="notice" role="alert">{data.connectionError}</div>{/if}
+    {#if data.errors.length}<div class="notice" role="alert"><ul>{#each data.errors as item}<li>{item}</li>{/each}</ul></div>{/if}
+    <div class="panel" id="search-panel" role="tabpanel" aria-labelledby="search-tab" tabindex="0" hidden={active !== 'search'}>
+        <h2>Search and select playlists</h2><p>Audio playlists for the connected Plex account.</p>
+        <label class="field" for="playlist-search">Search playlist names</label><input id="playlist-search" type="search" placeholder="Search playlists" bind:value={search}>
+        <p role="status" aria-live="polite">{search.trim() ? `${filtered.length} ${filtered.length === 1 ? 'playlist' : 'playlists'} found.` : ''}</p>
+        {#each filtered as playlist}
+            <div class="playlist">
+                {#if /^\d+$/.test(String(playlist.ratingKey ?? ''))}<strong><button class="playlist-link" type="button" disabled={busy} onclick={() => selectPlaylist(String(playlist.ratingKey))}>{playlist.title ?? 'Untitled'}</button></strong>
+                {:else}<strong>{playlist.title ?? 'Untitled'}</strong>{/if}
+                <small>{playlist.smart === true || playlist.smart === 1 || playlist.smart === '1' ? 'Smart' : 'Regular'}{#if playlist.leafCount != null} · {playlist.leafCount} tracks{/if}</small>
+            </div>
+        {:else}{#if !data.connectionError}<p>No audio playlists found.</p>{/if}{/each}
+    </div>
+    <div class="panel" id="edit-panel" role="tabpanel" aria-labelledby="edit-tab" tabindex="0" hidden={active !== 'edit'}>
+        {#if loading}<p role="status">Loading playlist...</p>
+        {:else if editor}
+            {#key editor.playlist.guid}<PlaylistEditor {editor} {busy} {locked} {mutate} reload={() => selectPlaylist(String(editor.playlist.ratingKey))} />{/key}
+        {:else}<h2>View and edit playlist</h2>{#if !error}<p>Select a playlist in the search tab to view and edit it.</p>{/if}{/if}
+    </div>
+    <div class="panel" id="create-panel" role="tabpanel" aria-labelledby="create-tab" tabindex="0" hidden={active !== 'create'}><Builder {data} /></div>
+</main>
+
+<div class="toast {(!busy && !error) ? 'success' : ''}" hidden={!busy && !message && !error}>
+    <div class="toast-content">
+        <div role="status" aria-live="polite" aria-atomic="true">{busy ? 'Updating Plex. If interrupted, check Plex before retrying.' : message}</div>
+        <div role="alert" aria-atomic="true">{error}</div>
+    </div>
+    {#if locked && editor}<button class="secondary" type="button" onclick={() => selectPlaylist(String(editor.playlist.ratingKey))} disabled={loading}>Reload playlist</button>{/if}
+    {#if !busy}<button class="secondary" type="button" aria-label="Dismiss notification" onclick={() => { message = ''; error = ''; }}>Dismiss</button>{/if}
+</div>

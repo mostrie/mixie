@@ -18,11 +18,19 @@ class PlaylistEditorController extends Controller
         try {
             $plex->renamePlaylist($playlist, $data['guid'], $data['title'], $data['new_title']);
         } catch (DomainException $exception) {
-            return $this->error($playlist, $exception->getMessage())->withInput($request->only('new_title'));
+            return $request->expectsJson() ? response()->json(['message' => $exception->getMessage()], 409)
+                : $this->error($playlist, $exception->getMessage())->withInput($request->only('new_title'));
         } catch (ConnectionException|RequestException|RuntimeException $exception) {
             report($exception);
 
-            return $this->error($playlist, 'Could not confirm the playlist change. Check Plex before retrying.')->withInput($request->only('new_title'));
+            $message = 'Could not confirm the playlist change. Check Plex before retrying.';
+
+            return $request->expectsJson() ? response()->json(['message' => $message], 502)
+                : $this->error($playlist, $message)->withInput($request->only('new_title'));
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json(['message' => 'Playlist renamed in Plex.']);
         }
 
         return redirect()->route('home', ['playlist' => $playlist])->with('success', 'Playlist renamed in Plex.');
@@ -35,11 +43,17 @@ class PlaylistEditorController extends Controller
         try {
             $plex->deletePlaylist($playlist, $data['guid'], $data['title']);
         } catch (DomainException $exception) {
-            return $this->error($playlist, $exception->getMessage());
+            return $request->expectsJson() ? response()->json(['message' => $exception->getMessage()], 409) : $this->error($playlist, $exception->getMessage());
         } catch (ConnectionException|RequestException|RuntimeException $exception) {
             report($exception);
 
-            return $this->error($playlist, 'Could not confirm the playlist deletion. Check Plex before retrying.');
+            $message = 'Could not confirm the playlist deletion. Check Plex before retrying.';
+
+            return $request->expectsJson() ? response()->json(['message' => $message], 502) : $this->error($playlist, $message);
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json(['message' => 'Playlist deleted from Plex.']);
         }
 
         return redirect()->route('home')->with('success', 'Playlist deleted from Plex.');
@@ -57,11 +71,17 @@ class PlaylistEditorController extends Controller
         try {
             $plex->editPlaylistItem($playlist, $data['guid'], $data['title'], $item, $data['revision'], $data['action'], $data['after'] ?? null);
         } catch (DomainException $exception) {
-            return $this->error($playlist, $exception->getMessage());
+            return $request->expectsJson() ? response()->json(['message' => $exception->getMessage()], 409) : $this->error($playlist, $exception->getMessage());
         } catch (ConnectionException|RequestException|RuntimeException $exception) {
             report($exception);
 
-            return $this->error($playlist, 'Could not confirm the playlist change. Check Plex before retrying.');
+            $message = 'Could not confirm the playlist change. Check Plex before retrying.';
+
+            return $request->expectsJson() ? response()->json(['message' => $message], 502) : $this->error($playlist, $message);
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json(['message' => 'Playlist updated in Plex.']);
         }
 
         $parameters = ['playlist' => $playlist];

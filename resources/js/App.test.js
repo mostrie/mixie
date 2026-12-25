@@ -1,0 +1,259 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mount, tick, unmount } from 'svelte';
+import App from './App.svelte';
+
+const playlist = { ratingKey: '90', guid: 'guid', title: 'My Mix', playlistType: 'audio', smart: false };
+const first = { playlistItemID: 101, title: 'First' };
+const second = { playlistItemID: 102, title: 'Second' };
+const details = (items = [first, second], revision = 'old-revision') => ({ playlist, items, revision });
+const response = body => ({ ok: true, redirected: false, headers: { get: () => 'application/json' }, json: async () => body });
+const routes = {
+    logout: '/logout', store: '/playlists', seeds: '/seed-tracks', suggestions: '/seed-suggestions',
+    details: '/playlists/__PLAYLIST__/details', rename: '/playlists/__PLAYLIST__/rename',
+    delete: '/playlists/__PLAYLIST__/delete', item: '/playlists/__PLAYLIST__/items/__ITEM__',
+};
+let app;
+
+function render(overrides = {}) {
+    const data = {
+        libraries: [{ key: '1', title: 'Music' }], playlists: [playlist], selectedPlaylist: playlist,
+        items: [first, second], revision: 'old-revision', playlistError: null, connectionError: null,
+        success: null, errors: [], old: { seeds: [], seed_labels: [] }, overwriteCandidate: null, routes,
+        ...overrides,
+    };
+    app = mount(App, { target: document.body, props: { data } });
+}
+
+beforeEach(() => {
+    document.head.innerHTML = '<meta name="csrf-token" content="test-csrf">';
+    document.body.innerHTML = '';
+    window.history.replaceState(null, '', '/');
+});
+
+afterEach(async () => {
+    if (app) await unmount(app);
+    app = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+describe('Svelte playlist interface', () => {
+    it('dismisses the account menu on outside interaction or Escape', async () => {
+        render();
+        await tick();
+
+        const menu = document.querySelector('.user-menu');
+        const summary = menu.querySelector('summary');
+        menu.open = true;
+        menu.querySelector('form').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+        expect(menu.open).toBe(true);
+
+        document.querySelector('#edit-tab').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+        expect(menu.open).toBe(false);
+
+        menu.open = true;
+        menu.querySelector('button').focus();
+        menu.querySelector('button').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        expect(menu.open).toBe(false);
+        expect(document.activeElement).toBe(summary);
+    });
+
+    it('reorders without navigation and uses the refreshed revision for the next move', async () => {
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(response({ message: 'Playlist updated in Plex.' }))
+            .mockResolvedValueOnce(response(details([second, first], 'new-revision')))
+            .mockResolvedValueOnce(response({ message: 'Playlist updated in Plex.' }))
+            .mockResolvedValueOnce(response(details([first, second], 'third-revision')));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        await tick();
+
+        document.querySelector('[data-id="101"].drag-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        await vi.waitFor(() => expect(document.querySelector('.playlist-track').dataset.id).toBe('102'));
+        expect(fetch.mock.calls[0][0]).toBe('/playlists/90/items/101');
+        expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ action: 'move', after: '102', revision: 'old-revision' });
+        expect(window.location.pathname).toBe('/');
+
+        document.querySelector('[data-id="101"].drag-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+        await vi.waitFor(() => expect(document.querySelector('.playlist-track').dataset.id).toBe('101'));
+        expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({ action: 'move', after: '', revision: 'new-revision' });
+    });
+
+    it('reorders tracks using pointer drag and drop', async () => {
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(response({ message: 'Playlist updated in Plex.' }))
+            .mockResolvedValueOnce(response(details([second, first], 'new-revision')));
+        vi.stubGlobal('fetch', fetch);
+        vi.stubGlobal('requestAnimationFrame', () => 1);
+        vi.stubGlobal('cancelAnimationFrame', () => {});
+        render();
+        await tick();
+
+        const target = document.querySelector('.playlist-track[data-id="102"]');
+        const elementFromPoint = vi.fn(() => target);
+        Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: elementFromPoint });
+        const pointer = type => Object.assign(new MouseEvent(type, { bubbles: true, clientY: 10 }), {
+            pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        });
+        document.querySelector('[data-id="101"].drag-handle').dispatchEvent(pointer('pointerdown'));
+        document.dispatchEvent(pointer('pointermove'));
+        document.dispatchEvent(pointer('pointerup'));
+        delete document.elementFromPoint;
+
+        await vi.waitFor(() => expect(document.querySelector('.playlist-track').dataset.id).toBe('102'));
+        expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ action: 'move', after: '102', revision: 'old-revision' });
+        expect(window.location.pathname).toBe('/');
+    });
+
+    it('keeps smart playlist tracks read-only', async () => {
+        render({ selectedPlaylist: { ...playlist, smart: '1' } });
+        await tick();
+        expect(document.body.textContent).toContain('Smart playlist tracks cannot be removed or reordered here.');
+        expect(document.querySelector('.drag-handle')).toBeNull();
+        expect(document.querySelector('[aria-label="Remove First"]')).toBeNull();
+    });
+
+    it('locks editing after an uncertain write until the playlist is reloaded', async () => {
+        const fetch = vi.fn().mockRejectedValueOnce(new Error('Network interrupted')).mockResolvedValueOnce(response(details()));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        await tick();
+
+        document.querySelector('[data-id="101"].drag-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Network interrupted'));
+        expect(document.querySelector('[data-id="101"].drag-handle').disabled).toBe(true);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        [...document.querySelectorAll('button')].find(button => button.textContent === 'Reload playlist').click();
+        await vi.waitFor(() => expect(document.querySelector('[data-id="101"].drag-handle').disabled).toBe(false));
+    });
+
+    it('shows update progress and the result in a dismissible overlay across tabs', async () => {
+        let finishUpdate;
+        const fetch = vi.fn()
+            .mockImplementationOnce(() => new Promise(resolve => { finishUpdate = resolve; }))
+            .mockResolvedValueOnce(response(details()));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        await tick();
+
+        document.querySelector('#new-title').form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await tick();
+        const toast = document.querySelector('.toast');
+        expect(toast.hidden).toBe(false);
+        expect(toast.querySelector('[role="status"]').textContent).toContain('Updating Plex');
+        expect(toast.querySelector('[aria-label="Dismiss notification"]')).toBeNull();
+
+        document.querySelector('#search-tab').click();
+        finishUpdate(response({ message: 'Playlist renamed in Plex.' }));
+        await vi.waitFor(() => expect(toast.textContent).toContain('Playlist renamed in Plex.'));
+        expect(toast.hidden).toBe(false);
+        toast.querySelector('[aria-label="Dismiss notification"]').click();
+        await tick();
+        expect(toast.hidden).toBe(true);
+    });
+
+    it('shows uncertain update errors and a reload action in the overlay', async () => {
+        const fetch = vi.fn().mockRejectedValueOnce(new Error('Network interrupted')).mockResolvedValueOnce(response(details()));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        await tick();
+
+        document.querySelector('#new-title').form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        const toast = document.querySelector('.toast');
+        await vi.waitFor(() => expect(toast.querySelector('[role="alert"]').textContent).toContain('Network interrupted'));
+        expect(toast.hidden).toBe(false);
+        [...toast.querySelectorAll('button')].find(button => button.textContent === 'Reload playlist').click();
+        await vi.waitFor(() => expect(document.querySelector('#new-title').disabled).toBe(false));
+        expect(toast.hidden).toBe(true);
+    });
+
+    it('requires two clicks to delete and updates the list without navigation', async () => {
+        const fetch = vi.fn().mockResolvedValue(response({ message: 'Playlist deleted from Plex.' }));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        await tick();
+
+        const button = [...document.querySelectorAll('button')].find(item => item.textContent === 'Delete playlist');
+        button.click();
+        await tick();
+        expect(button.textContent).toBe('Confirm delete');
+        expect(fetch).not.toHaveBeenCalled();
+        button.click();
+        await vi.waitFor(() => expect(document.querySelector('#search-tab').getAttribute('aria-selected')).toBe('true'));
+        expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ confirm_delete: '1', guid: 'guid' });
+        expect(document.querySelector('.playlist-link')).toBeNull();
+    });
+
+    it('selects and renames a playlist without leaving the page', async () => {
+        const renamed = { ...playlist, title: 'Renamed' };
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(response(details()))
+            .mockResolvedValueOnce(response({ message: 'Playlist renamed in Plex.' }))
+            .mockResolvedValueOnce(response({ ...details(), playlist: renamed }));
+        vi.stubGlobal('fetch', fetch);
+        render({ selectedPlaylist: null, items: [], revision: null });
+        await tick();
+
+        document.querySelector('.playlist-link').click();
+        await vi.waitFor(() => expect(document.querySelector('#new-title')).not.toBeNull());
+        const input = document.querySelector('#new-title');
+        input.value = 'Renamed';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('#new-title').form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Playlist renamed in Plex.'));
+        expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ guid: 'guid', title: 'My Mix', new_title: 'Renamed' });
+        expect(document.querySelector('.playlist-link').textContent).toBe('Renamed');
+        expect(window.location.pathname).toBe('/');
+    });
+
+    it('clears a pending delete confirmation when the playlist is renamed', async () => {
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(response({ message: 'Playlist renamed in Plex.' }))
+            .mockResolvedValueOnce(response(details()));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        await tick();
+
+        const deleteButton = [...document.querySelectorAll('button')].find(item => item.textContent === 'Delete playlist');
+        deleteButton.click();
+        await tick();
+        document.querySelector('#new-title').form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Playlist renamed in Plex.'));
+        expect(deleteButton.textContent).toBe('Delete playlist');
+        deleteButton.click();
+        await tick();
+        expect(deleteButton.textContent).toBe('Confirm delete');
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('confirms track removal before submitting it in place', async () => {
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(response({ message: 'Playlist updated in Plex.' }))
+            .mockResolvedValueOnce(response(details([second], 'new-revision')));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        await tick();
+
+        const button = document.querySelector('[aria-label="Remove First"]');
+        button.click();
+        await tick();
+        expect(button.textContent).toBe('Confirm remove');
+        expect(fetch).not.toHaveBeenCalled();
+        button.click();
+        await vi.waitFor(() => expect(document.querySelectorAll('.playlist-track')).toHaveLength(1));
+        expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ action: 'remove', confirm_remove: '1', revision: 'old-revision' });
+        expect(document.querySelector('.playlist-track').dataset.id).toBe('102');
+    });
+
+    it('uses the newly selected sonic distance for suggestions', async () => {
+        const fetch = vi.fn().mockResolvedValue(response([]));
+        vi.stubGlobal('fetch', fetch);
+        render({ old: { form_context: 'create', seeds: ['42'], seed_labels: ['Song'] } });
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+        const select = document.querySelector('#sonic-distance');
+        select.value = '0.25';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+        expect(new URL(fetch.mock.calls[1][0], 'http://localhost').searchParams.get('sonic_distance')).toBe('0.25');
+    });
+});

@@ -132,6 +132,18 @@ class Plex
         return hash('sha256', implode(',', array_column($items, 'playlistItemID')));
     }
 
+    public function playlistDetails(string $id): array
+    {
+        $playlist = $this->playlist($id);
+        $items = $this->playlistItems($id, ! empty($playlist['smart']));
+
+        return [
+            'playlist' => array_intersect_key($playlist, array_flip(['ratingKey', 'guid', 'title', 'playlistType', 'smart', 'leafCount'])),
+            'items' => array_map(fn ($item) => array_intersect_key($item, array_flip(['playlistItemID', 'ratingKey', 'title', 'grandparentTitle', 'parentTitle'])), $items),
+            'revision' => $this->playlistRevision($items),
+        ];
+    }
+
     public function editPlaylist(string $id, string $guid, string $title): array
     {
         $playlist = $this->playlist($id);

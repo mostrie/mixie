@@ -22,6 +22,8 @@ The default Plex URL, `http://127.0.0.1:32400`, points to Plex on the Docker hos
 
 ```sh
 docker compose run --rm app composer install
+docker compose run --rm app npm ci --ignore-scripts
+docker compose run --rm app npm run build
 docker compose run --rm app php artisan key:generate
 ```
 
@@ -31,11 +33,11 @@ docker compose up -d
 
 Open the configured app URL, sign in, select a music library, and search for and select one or more seed tracks (up to 20). After a seed is selected, Mixie offers up to eight nearby sonic matches that can be added as more seeds. Mixie includes all selected seeds and combines up to 500 nearest sonic matches per seed with library tracks sharing any genre found on the seeds. It interleaves these sources and removes duplicates. Set an optional minimum rating for additional tracks and a maximum of 500 tracks, including seeds; the maximum must be at least the number of seeds. The maximum sonic distance defaults to 0.5 and can be adjusted; smaller values are more restrictive. Sonic matching requires Plex sonic analysis; genre matches can still be found without it. The resulting regular playlist does not update automatically and may contain fewer tracks than requested.
 
-Use the Search playlists tab to find and select an audio playlist. The View and edit tab shows its tracks and lets you rename or delete it; regular playlist tracks can also be removed or reordered by dragging the handle or using its Up and Down arrow keys. Smart playlist tracks cannot be edited this way. Removing a track or deleting a playlist requires a second click to confirm. Changes take effect in Plex immediately; if an operation is interrupted, check Plex before retrying.
+Use the Search playlists, View and edit, and Create playlist navigation in the top bar to switch between playlist tasks. Search and select an audio playlist to view its tracks, rename or delete it, or remove and reorder regular playlist tracks by dragging the handle or using its Up and Down arrow keys. Smart playlist tracks cannot be edited this way. Removing a track or deleting a playlist requires a second click to confirm. Update notifications appear at the bottom of the screen and can be dismissed. Use the account menu on the right to sign out. Changes take effect in Plex immediately; if an operation is interrupted, check Plex before retrying.
 
 The app binds to `127.0.0.1:8091` on the host by default. Change `APP_PORT` in `.env` if needed. If a reverse proxy cannot reach the loopback listener, configure a suitable `APP_BIND_ADDRESS` and protect access to it. The password grants full access to the configured Plex account through Mixie; protect it and consider an additional access-control layer. Use HTTPS with secure cookies for remote access. For local-only HTTP development set `APP_URL=http://localhost:8091` and `SESSION_SECURE_COOKIE=false`.
 
-Run tests with `docker compose run --rm app php artisan test`. Stop the app with `docker compose down`. Application logs are in `storage/logs`. After changing `.env`, clear any cached configuration with `docker compose run --rm app php artisan config:clear`.
+The Svelte interface is built into `public/build`; rebuild it with `docker compose run --rm app npm ci --ignore-scripts` and `docker compose run --rm app npm run build` after frontend updates. Run backend tests with `docker compose run --rm app php artisan test` and frontend tests with `docker compose run --rm app npm test`. Stop the app with `docker compose down`. Application logs are in `storage/logs`. After changing `.env`, clear any cached configuration with `docker compose run --rm app php artisan config:clear`.
 
 The Plex integration uses the server's API. Seed genres must be present in track metadata and available as track filters in the selected library. Ratings are the connected user's Plex track ratings. Seed search filters track titles. Library access and the resulting playlist depend on the configured token's Plex permissions. Searching large libraries can take longer.
 

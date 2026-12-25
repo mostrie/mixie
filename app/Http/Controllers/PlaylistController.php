@@ -16,6 +16,8 @@ class PlaylistController extends Controller
         try {
             $libraries = $plex->libraries();
             $playlists = $plex->playlists();
+            $libraries = array_map(fn ($library) => array_intersect_key($library, array_flip(['key', 'title'])), $libraries);
+            $playlists = array_map(fn ($playlist) => array_intersect_key($playlist, array_flip(['ratingKey', 'title', 'playlistType', 'smart', 'leafCount'])), $playlists);
         } catch (ConnectionException|RequestException|RuntimeException $exception) {
             report($exception);
 
@@ -29,9 +31,10 @@ class PlaylistController extends Controller
         if ($request->has('playlist')) {
             $data = $request->validate(['playlist' => ['required', 'string', 'regex:/^[0-9]+$/']]);
             try {
-                $selectedPlaylist = $plex->playlist($data['playlist']);
-                $playlistItems = $plex->playlistItems($data['playlist'], ! empty($selectedPlaylist['smart']));
-                $playlistRevision = $plex->playlistRevision($playlistItems);
+                $details = $plex->playlistDetails($data['playlist']);
+                $selectedPlaylist = $details['playlist'];
+                $playlistItems = $details['items'];
+                $playlistRevision = $details['revision'];
             } catch (DomainException $exception) {
                 $selectedPlaylist = null;
                 $playlistError = $exception->getMessage();
@@ -57,6 +60,19 @@ class PlaylistController extends Controller
             report($exception);
 
             return response()->json(['message' => 'Could not load filters from Plex. Check your connection and try again.'], 502);
+        }
+    }
+
+    public function details(Plex $plex, string $playlist)
+    {
+        try {
+            return response()->json($plex->playlistDetails($playlist));
+        } catch (DomainException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 409);
+        } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            report($exception);
+
+            return response()->json(['message' => 'Could not load the playlist from Plex. Check your connection and try again.'], 502);
         }
     }
 

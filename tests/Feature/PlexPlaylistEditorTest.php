@@ -61,14 +61,9 @@ class PlexPlaylistEditorTest extends TestCase
     {
         $this->fakePlex();
 
-        $this->get('/?playlist=90')->assertOk()->assertSee('Search and select playlists')
-            ->assertSee('View and edit playlist')->assertSee('Create a playlist')
-            ->assertSee('First')->assertSee('Second')->assertSee('Third')
-            ->assertSee('name="confirm_delete"', false)
-            ->assertSee('aria-keyshortcuts="ArrowUp ArrowDown"', false)
-            ->assertSee('id="drag-form"', false)
-            ->assertDontSee('Move First up')
-            ->assertSee('selectTab(document.getElementById("edit-tab"))', false);
+        $this->get('/?playlist=90')->assertOk()
+            ->assertViewHas('selectedPlaylist', fn ($playlist) => $playlist['title'] === 'My Mix')
+            ->assertViewHas('playlistItems', fn ($items) => count($items) === 3 && $items[1]['title'] === 'Second');
         Http::assertSent(fn (Request $request) => str_contains($request->url(), '/playlists/90/items'));
     }
 
@@ -78,7 +73,7 @@ class PlexPlaylistEditorTest extends TestCase
 
         $this->withSession(['_old_input' => ['form_context' => 'create', 'seeds' => ['42']]])
             ->get('/?playlist=90')->assertOk()
-            ->assertSee('selectTab(document.getElementById("create-tab"))', false);
+            ->assertSee('form_context')->assertSee('create');
     }
 
     public function test_renaming_verifies_identity_and_uses_plex_title_parameter(): void
@@ -207,8 +202,8 @@ class PlexPlaylistEditorTest extends TestCase
         $this->playlist['smart'] = true;
         $this->fakePlex();
 
-        $this->get('/?playlist=90')->assertOk()->assertSee('Smart playlist tracks cannot be removed or reordered here.')
-            ->assertDontSee('Move First up');
+        $this->get('/?playlist=90')->assertOk()
+            ->assertViewHas('selectedPlaylist', fn ($playlist) => $playlist['smart'] === true);
         $this->post('/playlists/90/items/102', $this->identity() + ['revision' => $this->revision(), 'action' => 'remove', 'confirm_remove' => '1'])
             ->assertSessionHasErrors('playlist');
         Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
@@ -252,5 +247,25 @@ class PlexPlaylistEditorTest extends TestCase
 
         $this->get('/?playlist=90')->assertOk()->assertSee('Could not load the playlist from Plex.')
             ->assertDontSee('No tracks in this playlist.');
+    }
+
+    public function test_json_editor_loads_and_updates_without_redirects(): void
+    {
+        $this->playlist['unneeded'] = 'private metadata';
+        $this->items[0]['unneeded'] = 'private metadata';
+        $this->fakePlex();
+
+        $this->getJson('/playlists/90/details')->assertOk()
+            ->assertJsonPath('playlist.title', 'My Mix')
+            ->assertJsonPath('items.1.playlistItemID', 102)
+            ->assertJsonPath('revision', $this->revision())
+            ->assertJsonMissingPath('playlist.unneeded')
+            ->assertJsonMissingPath('items.0.unneeded');
+        $this->postJson('/playlists/90/items/103', $this->identity() + [
+            'revision' => $this->revision(), 'action' => 'move', 'after' => '101',
+        ])->assertOk()->assertJsonPath('message', 'Playlist updated in Plex.');
+        $this->postJson('/playlists/90/items/103', $this->identity() + [
+            'revision' => str_repeat('0', 64), 'action' => 'move', 'after' => '101',
+        ])->assertStatus(409)->assertJsonPath('message', 'The playlist tracks changed. Reload it before making changes.');
     }
 }

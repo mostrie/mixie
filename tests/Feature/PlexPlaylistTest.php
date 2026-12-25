@@ -274,8 +274,7 @@ class PlexPlaylistTest extends TestCase
     {
         $this->fakePlex();
         $this->withSession(['_old_input' => ['seeds' => ['42', '44'], 'seed_labels' => ['First', 'Second']]])
-            ->get('/')->assertOk()->assertSee('const oldSeeds = ["42","44"]', false)
-            ->assertSee('const oldLabels = ["First","Second"]', false)
+            ->get('/')->assertOk()->assertSee('First')->assertSee('Second')
             ->assertDontSee('Genres (optional)');
     }
 
@@ -288,7 +287,7 @@ class PlexPlaylistTest extends TestCase
             ->assertRedirect('/')->assertSessionHasErrors('title')->assertSessionHas('overwrite_candidate', [
                 'ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix',
             ]);
-        $this->get('/')->assertOk()->assertSee('Replace the existing playlist')->assertSee('name="overwrite_id"', false);
+        $this->get('/')->assertOk()->assertSee('overwriteCandidate')->assertSee('My Mix');
         Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
     }
 
