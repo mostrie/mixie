@@ -76,6 +76,21 @@ class PlaylistController extends Controller
         }
     }
 
+    public function playlistSuggestions(Request $request, Plex $plex, string $playlist)
+    {
+        $data = $request->validate(['revision' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/']]);
+
+        try {
+            return response()->json($plex->playlistSuggestions($playlist, $data['revision']));
+        } catch (DomainException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 409);
+        } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            report($exception);
+
+            return response()->json(['message' => 'Could not load playlist suggestions from Plex. Check your connection and try again.'], 502);
+        }
+    }
+
     public function seeds(Request $request, Plex $plex)
     {
         $data = $request->validate([

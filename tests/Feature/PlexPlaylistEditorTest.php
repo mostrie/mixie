@@ -268,4 +268,156 @@ class PlexPlaylistEditorTest extends TestCase
             'revision' => str_repeat('0', 64), 'action' => 'move', 'after' => '101',
         ])->assertStatus(409)->assertJsonPath('message', 'The playlist tracks changed. Reload it before making changes.');
     }
+
+    public function test_playlist_suggestions_reuse_sonic_and_genre_matches_across_libraries(): void
+    {
+        Http::fake(function (Request $request) {
+        $path = parse_url($request->url(), PHP_URL_PATH);
+        $tracks = [
+            '42' => ['ratingKey' => '42', 'type' => 'track', 'librarySectionID' => 1, 'Genre' => [['tag' => 'Rock']]],
+            '43' => ['ratingKey' => '43', 'type' => 'track', 'librarySectionID' => 2],
+            '50' => ['ratingKey' => '50', 'type' => 'track', 'librarySectionID' => 1, 'title' => 'Sonic one'],
+            '51' => ['ratingKey' => '51', 'type' => 'track', 'librarySectionID' => 2, 'title' => 'Sonic two'],
+            '60' => ['ratingKey' => '60', 'type' => 'track', 'librarySectionID' => 1, 'title' => 'Genre'],
+        ];
+        $container = match ($path) {
+            '/playlists/90' => ['Metadata' => [$this->playlist]],
+            '/playlists/90/items' => ['Metadata' => $this->items],
+            '/library/metadata/42/nearest' => ['Metadata' => [$tracks['42'], $tracks['50']]],
+            '/library/metadata/43/nearest' => ['Metadata' => [$tracks['51']]],
+            '/library/sections/1/genre' => ['Directory' => [['key' => '10', 'title' => 'Rock']]],
+            '/library/sections/1/all' => ['Metadata' => [$tracks['42'], $tracks['50'], $tracks['60']]],
+            default => preg_match('#^/library/metadata/(\d+)$#', $path, $match)
+                ? ['Metadata' => [$tracks[$match[1]]]] : throw new \RuntimeException('Unexpected mocked Plex request.'),
+        };
+
+        return Http::response(['MediaContainer' => $container]);
+        });
+
+        $this->getJson('/playlists/90/suggestions?revision='.$this->revision())->assertOk()->assertExactJson([
+        ['id' => '50', 'title' => 'Sonic one', 'artist' => 'Unknown artist', 'album' => 'Unknown album'],
+        ['id' => '51', 'title' => 'Sonic two', 'artist' => 'Unknown artist', 'album' => 'Unknown album'],
+        ['id' => '60', 'title' => 'Genre', 'artist' => 'Unknown artist', 'album' => 'Unknown album'],
+        ]);
+        Http::assertSent(fn (Request $request) => parse_url($request->url(), PHP_URL_PATH) === '/library/sections/1/all'
+        && $request['track.genre'] === '10');
+        Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
+    }
+
+    public function test_playlist_suggestions_sample_at_most_twenty_distinct_tracks(): void
+    {
+        $this->items = array_map(fn ($id) => ['playlistItemID' => $id, 'ratingKey' => (string) $id], range(1, 21));
+        Http::fake(function (Request $request) {
+        $path = parse_url($request->url(), PHP_URL_PATH);
+        $container = match (true) {
+            $path === '/playlists/90' => ['Metadata' => [$this->playlist]],
+            $path === '/playlists/90/items' => ['Metadata' => $this->items],
+            (bool) preg_match('#^/library/metadata/\d+/nearest$#', $path) => ['Metadata' => []],
+            (bool) preg_match('#^/library/metadata/\d+$#', $path) => ['Metadata' => [['type' => 'track', 'librarySectionID' => 1]]],
+            default => throw new \RuntimeException('Unexpected mocked Plex request.'),
+        };
+
+        return Http::response(['MediaContainer' => $container]);
+        });
+
+        $revision = hash('sha256', implode(',', range(1, 21)));
+        $this->getJson('/playlists/90/suggestions?revision='.$revision)->assertOk()->assertExactJson([]);
+        Http::assertSentCount(42);
+        Http::assertSent(fn (Request $request) => parse_url($request->url(), PHP_URL_PATH) === '/library/metadata/1/nearest');
+        Http::assertSent(fn (Request $request) => parse_url($request->url(), PHP_URL_PATH) === '/library/metadata/21/nearest');
+    }
+
+    public function test_genre_matches_are_included_even_with_twenty_sonic_seeds(): void
+    {
+        $this->items = array_map(fn ($id) => ['playlistItemID' => $id, 'ratingKey' => (string) $id], range(1, 20));
+        Http::fake(function (Request $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/playlists/90') {
+                $container = ['Metadata' => [$this->playlist]];
+            } elseif ($path === '/playlists/90/items') {
+                $container = ['Metadata' => $this->items];
+            } elseif ($path === '/library/sections/1/genre') {
+                $container = ['Directory' => [['key' => '10', 'title' => 'Rock']]];
+            } elseif ($path === '/library/sections/1/all') {
+                $container = ['Metadata' => [['ratingKey' => '999']]];
+            } elseif (preg_match('#^/library/metadata/(\d+)/nearest$#', $path, $match)) {
+                $container = ['Metadata' => [['ratingKey' => (string) ((int) $match[1] + 100), 'type' => 'track', 'librarySectionID' => 1]]];
+            } elseif (preg_match('#^/library/metadata/(\d+)$#', $path, $match)) {
+                $container = ['Metadata' => [[
+                    'ratingKey' => $match[1], 'type' => 'track', 'librarySectionID' => 1,
+                    'Genre' => [['tag' => 'Rock']], 'title' => 'Track '.$match[1],
+                ]]];
+            } else {
+                throw new \RuntimeException('Unexpected mocked Plex request.');
+            }
+
+            return Http::response(['MediaContainer' => $container]);
+        });
+
+        $revision = hash('sha256', implode(',', range(1, 20)));
+        $this->getJson('/playlists/90/suggestions?revision='.$revision)->assertOk()
+            ->assertJsonCount(20)->assertJsonFragment(['id' => '999']);
+    }
+
+    public function test_suggestions_and_adding_reject_smart_playlists_and_stale_revisions(): void
+    {
+        $this->fakePlex();
+        $this->getJson('/playlists/90/suggestions?revision='.str_repeat('0', 64))->assertStatus(409);
+        $this->postJson('/playlists/90/tracks', $this->identity() + ['revision' => str_repeat('0', 64), 'track' => '50'])->assertStatus(409);
+        $this->postJson('/playlists/90/tracks', $this->identity() + ['revision' => $this->revision(), 'track' => '42'])->assertStatus(409);
+
+        $this->playlist['smart'] = true;
+        $this->getJson('/playlists/90/suggestions?revision='.$this->revision())->assertStatus(409);
+        $this->postJson('/playlists/90/tracks', $this->identity() + ['revision' => $this->revision(), 'track' => '50'])->assertStatus(409);
+        Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
+    }
+
+    public function test_malformed_sonic_suggestion_response_is_reported(): void
+    {
+        Http::fake(function (Request $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            $container = match (true) {
+                $path === '/playlists/90' => ['Metadata' => [$this->playlist]],
+                $path === '/playlists/90/items' => ['Metadata' => $this->items],
+                (bool) preg_match('#^/library/metadata/\d+$#', $path) => ['Metadata' => [['type' => 'track', 'librarySectionID' => 1]]],
+                (bool) preg_match('#^/library/metadata/\d+/nearest$#', $path) => ['Metadata' => ['invalid']],
+                default => throw new \RuntimeException('Unexpected mocked Plex request.'),
+            };
+
+            return Http::response(['MediaContainer' => $container]);
+        });
+
+        $this->getJson('/playlists/90/suggestions?revision='.$this->revision())->assertStatus(502)
+            ->assertJsonPath('message', 'Could not load playlist suggestions from Plex. Check your connection and try again.');
+    }
+
+    public function test_adding_a_suggestion_uses_a_verified_plex_track_uri(): void
+    {
+        Http::fake(function (Request $request) {
+        $path = parse_url($request->url(), PHP_URL_PATH);
+        if ($request->method() === 'PUT') {
+            return Http::response('', 204);
+        }
+
+        $container = match ($path) {
+            '/playlists/90' => ['Metadata' => [$this->playlist]],
+            '/playlists/90/items' => ['Metadata' => $this->items],
+            '/library/metadata/50' => ['Metadata' => [['ratingKey' => '50', 'type' => 'track', 'librarySectionID' => 1]]],
+            '/library/sections' => ['Directory' => [['key' => '1', 'type' => 'artist']]],
+            '/' => ['machineIdentifier' => 'server-123'],
+            default => throw new \RuntimeException('Unexpected mocked Plex request.'),
+        };
+
+        return Http::response(['MediaContainer' => $container]);
+        });
+
+        $this->postJson('/playlists/90/tracks', $this->identity() + ['revision' => $this->revision(), 'track' => '50'])
+        ->assertOk()->assertJsonPath('message', 'Track added to the playlist in Plex.');
+        Http::assertSent(function (Request $request) {
+        parse_str(parse_url($request->url(), PHP_URL_QUERY) ?? '', $query);
+
+        return $request->method() === 'PUT' && parse_url($request->url(), PHP_URL_PATH) === '/playlists/90/items'
+            && ($query['uri'] ?? null) === 'server://server-123/com.plexapp.plugins.library/library/metadata/50';
+        });
+    }
 }

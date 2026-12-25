@@ -11,6 +11,26 @@ use RuntimeException;
 
 class PlaylistEditorController extends Controller
 {
+    public function add(Request $request, Plex $plex, string $playlist)
+    {
+        $data = $request->validate($this->identityRules() + [
+            'revision' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/'],
+            'track' => ['required', 'string', 'regex:/^[0-9]+$/'],
+        ]);
+
+        try {
+            $plex->addPlaylistTrack($playlist, $data['guid'], $data['title'], $data['revision'], $data['track']);
+        } catch (DomainException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 409);
+        } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            report($exception);
+
+            return response()->json(['message' => 'Could not confirm the playlist change. Check Plex before retrying.'], 502);
+        }
+
+        return response()->json(['message' => 'Track added to the playlist in Plex.']);
+    }
+
     public function rename(Request $request, Plex $plex, string $playlist)
     {
         $data = $request->validate($this->identityRules() + ['new_title' => ['required', 'string', 'max:150']]);

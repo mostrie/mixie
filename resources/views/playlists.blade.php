@@ -39,6 +39,8 @@ window.mixieBootstrap = @js([
         'seeds' => route('seeds'),
         'suggestions' => route('seed-suggestions'),
         'details' => route('playlists.details', ['playlist' => '__PLAYLIST__']),
+        'playlistSuggestions' => route('playlists.suggestions', ['playlist' => '__PLAYLIST__']),
+        'add' => route('playlists.add', ['playlist' => '__PLAYLIST__']),
         'rename' => route('playlists.rename', ['playlist' => '__PLAYLIST__']),
         'delete' => route('playlists.delete', ['playlist' => '__PLAYLIST__']),
         'item' => route('playlists.item', ['playlist' => '__PLAYLIST__', 'item' => '__ITEM__']),

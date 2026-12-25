@@ -16,6 +16,8 @@ Route::middleware(RequireMixieLogin::class)->group(function () {
     Route::get('/seed-suggestions', [PlaylistController::class, 'suggestions'])->name('seed-suggestions');
     Route::post('/playlists', [PlaylistController::class, 'store'])->name('playlists.store');
     Route::get('/playlists/{playlist}/details', [PlaylistController::class, 'details'])->whereNumber('playlist')->name('playlists.details');
+    Route::get('/playlists/{playlist}/suggestions', [PlaylistController::class, 'playlistSuggestions'])->whereNumber('playlist')->name('playlists.suggestions');
+    Route::post('/playlists/{playlist}/tracks', [PlaylistEditorController::class, 'add'])->whereNumber('playlist')->name('playlists.add');
     Route::post('/playlists/{playlist}/rename', [PlaylistEditorController::class, 'rename'])->whereNumber('playlist')->name('playlists.rename');
     Route::post('/playlists/{playlist}/delete', [PlaylistEditorController::class, 'delete'])->whereNumber('playlist')->name('playlists.delete');
     Route::post('/playlists/{playlist}/items/{item}', [PlaylistEditorController::class, 'item'])->whereNumber('playlist')->whereNumber('item')->name('playlists.item');

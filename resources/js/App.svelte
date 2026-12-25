@@ -68,7 +68,7 @@
         busy = true; error = ''; message = '';
         const id = String(editor.playlist.ratingKey);
         const identity = { guid: editor.playlist.guid, title: editor.playlist.title, ...fields };
-        if (kind === 'item') identity.revision = editor.revision;
+        if (kind === 'item' || kind === 'add') identity.revision = editor.revision;
         try {
             const result = await request(url(data.routes[kind], id, item), {
                 method: 'POST',
@@ -98,6 +98,10 @@
         } finally {
             busy = false;
         }
+    }
+
+    function loadPlaylistSuggestions(id, revision, signal) {
+        return request(url(data.routes.playlistSuggestions, id) + '?' + new URLSearchParams({ revision }), { signal });
     }
 
     function tabKey(event, index) {
@@ -149,7 +153,7 @@
     <div class="panel" id="edit-panel" role="tabpanel" aria-labelledby="edit-tab" tabindex="0" hidden={active !== 'edit'}>
         {#if loading}<p role="status">Loading playlist...</p>
         {:else if editor}
-            {#key editor.playlist.guid}<PlaylistEditor {editor} {busy} {locked} {mutate} reload={() => selectPlaylist(String(editor.playlist.ratingKey))} />{/key}
+            {#key editor.playlist.guid}<PlaylistEditor {editor} {busy} {locked} {mutate} {loadPlaylistSuggestions} active={active === 'edit'} reload={() => selectPlaylist(String(editor.playlist.ratingKey))} />{/key}
         {:else}<h2>View and edit playlist</h2>{#if !error}<p>Select a playlist in the search tab to view and edit it.</p>{/if}{/if}
     </div>
     <div class="panel" id="create-panel" role="tabpanel" aria-labelledby="create-tab" tabindex="0" hidden={active !== 'create'}><Builder {data} /></div>

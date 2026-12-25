@@ -4,8 +4,10 @@
         editor,
         busy = false,
         locked = false,
+        active = false,
         mutate,
-        reload
+        reload,
+        loadPlaylistSuggestions
     } = $props();
     let newTitle = $state('');
     $effect(() => { newTitle = editor.playlist.title; });
@@ -13,6 +15,31 @@
     let list = $state();
     let smart = $derived(editor.playlist.smart === true || editor.playlist.smart === 1 || editor.playlist.smart === '1');
     let ids = $derived(editor.items.map(item => String(item.playlistItemID)));
+    let suggestions = $state([]), suggestionStatus = $state(''), suggestionError = $state(''), suggestionRetry = $state(0);
+
+    $effect(() => {
+        const id = String(editor.playlist.ratingKey);
+        const revision = editor.revision;
+        const enabled = active && !smart && !busy && !locked;
+        void suggestionRetry;
+        suggestions = []; suggestionError = '';
+        if (!enabled) { suggestionStatus = ''; return; }
+
+        let current = true;
+        const controller = new AbortController();
+        suggestionStatus = 'Finding suggested tracks...';
+        loadPlaylistSuggestions(id, revision, controller.signal).then(tracks => {
+            if (!current) return;
+            if (!Array.isArray(tracks)) throw new Error('Plex returned an unexpected suggestions response.');
+            suggestions = tracks;
+            suggestionStatus = tracks.length ? '' : 'No suggested tracks found.';
+        }).catch(exception => {
+            if (!current) return;
+            suggestionStatus = '';
+            suggestionError = exception.message;
+        });
+        return () => { current = false; controller.abort(); };
+    });
 
     async function move(id, after) {
         if (busy || locked) return;
@@ -120,3 +147,17 @@
     {#if confirmation === 'delete'}<button class="secondary" type="button" onclick={() => confirmation = ''} disabled={busy}>Cancel</button>{/if}
 </div>
 {#if locked}<button class="secondary" type="button" onclick={reload} disabled={busy}>Reload playlist</button>{/if}
+{#if !smart}
+    <section aria-labelledby="suggested-tracks-heading">
+        <h3 id="suggested-tracks-heading">Suggested tracks</h3>
+        <p>Based on sonic and genre matches for up to 20 tracks from this playlist.</p>
+        <p role="status" aria-live="polite">{suggestionStatus}</p>
+        {#if suggestionError}<p class="notice" role="alert">{suggestionError} <button type="button" class="secondary" onclick={() => suggestionRetry++}>Retry suggestions</button></p>{/if}
+        {#each suggestions as track (track.id)}
+            <div class="playlist playlist-track">
+                <span>{track.title}<small>{track.artist} · {track.album}</small></span>
+                <button type="button" disabled={busy || locked} aria-label={'Add ' + track.title} onclick={() => mutate('add', null, { track: track.id })}>Add</button>
+            </div>
+        {/each}
+    </section>
+{/if}

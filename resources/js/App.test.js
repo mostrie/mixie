@@ -11,10 +11,14 @@ const routes = {
     logout: '/logout', store: '/playlists', seeds: '/seed-tracks', suggestions: '/seed-suggestions',
     details: '/playlists/__PLAYLIST__/details', rename: '/playlists/__PLAYLIST__/rename',
     delete: '/playlists/__PLAYLIST__/delete', item: '/playlists/__PLAYLIST__/items/__ITEM__',
+    playlistSuggestions: '/playlists/__PLAYLIST__/suggestions', add: '/playlists/__PLAYLIST__/tracks',
 };
 let app;
 
-function render(overrides = {}) {
+function render(overrides = {}, suggestionFetch = vi.fn().mockResolvedValue(response([]))) {
+    const fetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (target, options) => String(target).includes('/suggestions?revision=')
+        ? suggestionFetch(target, options) : fetch(target, options));
     const data = {
         libraries: [{ key: '1', title: 'Music' }], playlists: [playlist], selectedPlaylist: playlist,
         items: [first, second], revision: 'old-revision', playlistError: null, connectionError: null,
@@ -106,11 +110,64 @@ describe('Svelte playlist interface', () => {
     });
 
     it('keeps smart playlist tracks read-only', async () => {
-        render({ selectedPlaylist: { ...playlist, smart: '1' } });
+        const suggestions = vi.fn();
+        render({ selectedPlaylist: { ...playlist, smart: '1' } }, suggestions);
         await tick();
         expect(document.body.textContent).toContain('Smart playlist tracks cannot be removed or reordered here.');
         expect(document.querySelector('.drag-handle')).toBeNull();
         expect(document.querySelector('[aria-label="Remove First"]')).toBeNull();
+        expect(document.querySelector('#suggested-tracks-heading')).toBeNull();
+        expect(suggestions).not.toHaveBeenCalled();
+    });
+
+    it('loads suggestions and adds a track with the current playlist revision', async () => {
+        const suggestions = vi.fn()
+            .mockResolvedValueOnce(response([{ id: '44', title: 'Suggested', artist: 'Artist', album: 'Album' }]))
+            .mockResolvedValue(response([]));
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(response({ message: 'Track added to the playlist in Plex.' }))
+            .mockResolvedValueOnce(response(details([first, second, { playlistItemID: 103, title: 'Suggested' }], 'new-revision')));
+        vi.stubGlobal('fetch', fetch);
+        render({}, suggestions);
+
+        await vi.waitFor(() => expect(document.querySelector('[aria-label="Add Suggested"]')).not.toBeNull());
+        expect(new URL(suggestions.mock.calls[0][0], 'http://localhost').searchParams.get('revision')).toBe('old-revision');
+        document.querySelector('[aria-label="Add Suggested"]').click();
+        await vi.waitFor(() => expect(document.querySelectorAll('.playlist-track[data-id]')).toHaveLength(3));
+        expect(fetch.mock.calls[0][0]).toBe('/playlists/90/tracks');
+        expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ guid: 'guid', title: 'My Mix', revision: 'old-revision', track: '44' });
+        await vi.waitFor(() => expect(suggestions).toHaveBeenCalledTimes(2));
+        expect(new URL(suggestions.mock.calls[1][0], 'http://localhost').searchParams.get('revision')).toBe('new-revision');
+    });
+
+    it('reports suggestion errors and allows retrying', async () => {
+        const suggestions = vi.fn().mockRejectedValueOnce(new Error('Suggestions unavailable'))
+            .mockResolvedValueOnce(response([{ id: '44', title: 'Suggested', artist: 'Artist', album: 'Album' }]));
+        render({}, suggestions);
+
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Suggestions unavailable'));
+        [...document.querySelectorAll('button')].find(button => button.textContent === 'Retry suggestions').click();
+        await vi.waitFor(() => expect(document.querySelector('[aria-label="Add Suggested"]')).not.toBeNull());
+    });
+
+    it('ignores suggestions from an earlier playlist revision', async () => {
+        let finishOld;
+        const suggestions = vi.fn()
+            .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+            .mockResolvedValueOnce(response([{ id: '45', title: 'Current', artist: 'Artist', album: 'Album' }]));
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(response({ message: 'Playlist updated in Plex.' }))
+            .mockResolvedValueOnce(response(details([second, first], 'new-revision')));
+        vi.stubGlobal('fetch', fetch);
+        render({}, suggestions);
+        await vi.waitFor(() => expect(suggestions).toHaveBeenCalledTimes(1));
+
+        document.querySelector('[data-id="101"].drag-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        await vi.waitFor(() => expect(document.querySelector('[aria-label="Add Current"]')).not.toBeNull());
+        finishOld(response([{ id: '44', title: 'Stale', artist: 'Artist', album: 'Album' }]));
+        await tick();
+        expect(document.querySelector('[aria-label="Add Stale"]')).toBeNull();
+        expect(document.querySelector('[aria-label="Add Current"]')).not.toBeNull();
     });
 
     it('locks editing after an uncertain write until the playlist is reloaded', async () => {
