@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\LoginController;
 use App\Http\Controllers\PlaylistController;
+use App\Http\Controllers\PlaylistEditorController;
 use App\Http\Middleware\RequireMixieLogin;
 use Illuminate\Support\Facades\Route;
 
@@ -14,4 +15,7 @@ Route::middleware(RequireMixieLogin::class)->group(function () {
     Route::get('/seed-tracks', [PlaylistController::class, 'seeds'])->name('seeds');
     Route::get('/seed-suggestions', [PlaylistController::class, 'suggestions'])->name('seed-suggestions');
     Route::post('/playlists', [PlaylistController::class, 'store'])->name('playlists.store');
+    Route::post('/playlists/{playlist}/rename', [PlaylistEditorController::class, 'rename'])->whereNumber('playlist')->name('playlists.rename');
+    Route::post('/playlists/{playlist}/delete', [PlaylistEditorController::class, 'delete'])->whereNumber('playlist')->name('playlists.delete');
+    Route::post('/playlists/{playlist}/items/{item}', [PlaylistEditorController::class, 'item'])->whereNumber('playlist')->whereNumber('item')->name('playlists.item');
 });

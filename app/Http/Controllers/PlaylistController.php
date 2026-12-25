@@ -11,15 +11,38 @@ use RuntimeException;
 
 class PlaylistController extends Controller
 {
-    public function index(Plex $plex)
+    public function index(Request $request, Plex $plex)
     {
         try {
-            return view('playlists', ['libraries' => $plex->libraries(), 'playlists' => $plex->playlists(), 'connectionError' => null]);
+            $libraries = $plex->libraries();
+            $playlists = $plex->playlists();
         } catch (ConnectionException|RequestException|RuntimeException $exception) {
             report($exception);
 
-            return view('playlists', ['libraries' => [], 'playlists' => [], 'connectionError' => 'Could not connect to Plex. Check PLEX_URL and PLEX_TOKEN in your .env file.']);
+            return view('playlists', ['libraries' => [], 'playlists' => [], 'selectedPlaylist' => null, 'playlistItems' => [], 'playlistRevision' => null, 'connectionError' => 'Could not connect to Plex. Check PLEX_URL and PLEX_TOKEN in your .env file.']);
         }
+
+        $selectedPlaylist = null;
+        $playlistItems = [];
+        $playlistRevision = null;
+        $playlistError = null;
+        if ($request->has('playlist')) {
+            $data = $request->validate(['playlist' => ['required', 'string', 'regex:/^[0-9]+$/']]);
+            try {
+                $selectedPlaylist = $plex->playlist($data['playlist']);
+                $playlistItems = $plex->playlistItems($data['playlist'], ! empty($selectedPlaylist['smart']));
+                $playlistRevision = $plex->playlistRevision($playlistItems);
+            } catch (DomainException $exception) {
+                $selectedPlaylist = null;
+                $playlistError = $exception->getMessage();
+            } catch (ConnectionException|RequestException|RuntimeException $exception) {
+                report($exception);
+                $selectedPlaylist = null;
+                $playlistError = 'Could not load the playlist from Plex. Check your connection and try again.';
+            }
+        }
+
+        return view('playlists', compact('libraries', 'playlists', 'selectedPlaylist', 'playlistItems', 'playlistRevision', 'playlistError') + ['connectionError' => null]);
     }
 
     public function filters(Request $request, Plex $plex)

@@ -14,8 +14,10 @@
         h2 { margin: 0; font-size: 1.15rem; }
         p, .muted, small { color: #a7a9b5; }
         .badge { color: #f1b85d; text-transform: uppercase; letter-spacing: .16em; font-weight: 700; font-size: .75rem; }
-        .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+        .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+        .tabs [aria-selected="true"] { background: #e5a944; color: #19130a; }
         .panel { background: #1a1c25; border: 1px solid #30323e; border-radius: 14px; padding: 22px; }
+        [hidden] { display: none !important; }
         input, select, button { font: inherit; border-radius: 8px; padding: 10px 12px; }
         input, select { background: #101117; color: #fff; border: 1px solid #454754; width: 100%; }
         button { border: 0; background: #e5a944; color: #19130a; font-weight: 700; cursor: pointer; }
@@ -28,6 +30,15 @@
         .success { background: #183b2c; }
         .playlist { padding: 14px 0; border-top: 1px solid #30323e; overflow-wrap: anywhere; }
         .playlist small { display: block; margin-top: 4px; }
+        .playlist a { color: #f1b85d; }
+        .playlist-track { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+        .playlist-track.drop-before { border-top: 3px solid #f1b85d; }
+        .playlist-track.drop-after { border-bottom: 3px solid #f1b85d; }
+        .drag-handle { cursor: grab; touch-action: none; user-select: none; padding: 10px; color: #f1b85d; background: #343643; }
+        .drag-handle:active { cursor: grabbing; }
+        .playlist-track.dragging { opacity: .6; }
+        .playlist-track form, .editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .danger { background: #7e3434; color: #fff; }
         .search { display: flex; gap: 8px; }
         .choice { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
         .choice input { width: auto; accent-color: #e5a944; }
@@ -40,7 +51,7 @@
         @keyframes spin { to { transform: rotate(360deg); } }
         @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
         #seed-results button { display: block; width: 100%; text-align: left; margin-top: 6px; overflow-wrap: anywhere; }
-        @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } main { padding: 28px 16px; } }
+        @media (max-width: 700px) { main { padding: 28px 16px; } }
         @media (max-width: 400px) { .track-settings { grid-template-columns: 1fr; gap: 0; } }
     </style>
 </head>
@@ -57,24 +68,100 @@
     @if ($errors->any())
         <div class="notice" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>
     @endif
-    <div class="layout">
-        <section class="panel" aria-labelledby="playlist-heading">
-            <h2 id="playlist-heading">Your Plex playlists</h2>
+    <nav class="tabs" role="tablist" aria-label="Playlist sections">
+        <button type="button" class="secondary" role="tab" id="search-tab" aria-controls="search-panel" aria-selected="true">Search playlists</button>
+        <button type="button" class="secondary" role="tab" id="edit-tab" aria-controls="edit-panel" aria-selected="false">View and edit</button>
+        <button type="button" class="secondary" role="tab" id="create-tab" aria-controls="create-panel" aria-selected="false">Create playlist</button>
+    </nav>
+    <div>
+        <section class="panel" id="search-panel" role="tabpanel" aria-labelledby="search-tab">
+            <h2>Search and select playlists</h2>
             <p>Audio playlists for the connected Plex account.</p>
+            <label class="field" for="playlist-search">Search playlist names</label>
+            <input id="playlist-search" type="search" placeholder="Search playlists">
+            <p id="playlist-search-status" role="status" aria-live="polite"></p>
             @forelse ($playlists as $playlist)
-                <div class="playlist">
-                    <strong>{{ $playlist['title'] ?? 'Untitled' }}</strong>
+                <div class="playlist playlist-result" data-title="{{ $playlist['title'] ?? 'Untitled' }}">
+                    @if (isset($playlist['ratingKey']) && preg_match('/^[0-9]+$/', (string) $playlist['ratingKey']))
+                        <strong><a href="{{ route('home', ['playlist' => $playlist['ratingKey']]) }}">{{ $playlist['title'] ?? 'Untitled' }}</a></strong>
+                    @else
+                        <strong>{{ $playlist['title'] ?? 'Untitled' }}</strong>
+                    @endif
                     <small>{{ !empty($playlist['smart']) ? 'Smart' : 'Regular' }}@if (isset($playlist['leafCount'])) · {{ $playlist['leafCount'] }} tracks @endif</small>
                 </div>
             @empty
                 @unless ($connectionError)<p>No audio playlists found.</p>@endunless
             @endforelse
         </section>
-        <section class="panel" aria-labelledby="builder-heading">
-            <h2 id="builder-heading">Create a playlist</h2>
+        <section class="panel" id="edit-panel" role="tabpanel" aria-labelledby="edit-tab">
+            <h2>View and edit playlist</h2>
+            @if ($playlistError ?? null)
+                <p class="notice" role="alert">{{ $playlistError }}</p>
+            @elseif ($selectedPlaylist)
+                <p>{{ $selectedPlaylist['title'] }} · {{ !empty($selectedPlaylist['smart']) ? 'Smart' : 'Regular' }}</p>
+                <form method="post" action="{{ route('playlists.rename', ['playlist' => $selectedPlaylist['ratingKey']]) }}" class="editor-form">
+                    @csrf
+                    <input type="hidden" name="guid" value="{{ $selectedPlaylist['guid'] }}">
+                    <input type="hidden" name="title" value="{{ $selectedPlaylist['title'] }}">
+                    <label class="field" for="new-title">Playlist name</label>
+                    <div class="search"><input id="new-title" name="new_title" required maxlength="150" value="{{ old('new_title', $selectedPlaylist['title']) }}"><button type="submit">Rename</button></div>
+                </form>
+                <h3>Tracks</h3>
+                @if (!empty($selectedPlaylist['smart'])) <p>Smart playlist tracks cannot be removed or reordered here.</p> @endif
+                <p id="drag-help" hidden>Drag a handle to reorder, or focus it and use the Up and Down arrow keys.</p>
+                <div id="playlist-tracks">
+                @forelse ($playlistItems as $item)
+                    <div class="playlist playlist-track" @if (empty($selectedPlaylist['smart'])) data-item-id="{{ $item['playlistItemID'] }}" @endif>
+                        @if (empty($selectedPlaylist['smart'])) <button type="button" class="drag-handle" aria-label="Reorder {{ $item['title'] ?? 'track' }}" aria-describedby="drag-help" aria-keyshortcuts="ArrowUp ArrowDown" hidden>⠿</button> @endif
+                        <span>{{ $item['title'] ?? 'Untitled' }}<small>{{ $item['grandparentTitle'] ?? 'Unknown artist' }} · {{ $item['parentTitle'] ?? 'Unknown album' }}</small></span>
+                        @if (empty($selectedPlaylist['smart']))
+                            <form method="post" action="{{ route('playlists.item', ['playlist' => $selectedPlaylist['ratingKey'], 'item' => $item['playlistItemID']]) }}" class="editor-form">
+                                @csrf
+                                <input type="hidden" name="guid" value="{{ $selectedPlaylist['guid'] }}">
+                                <input type="hidden" name="title" value="{{ $selectedPlaylist['title'] }}">
+                                <input type="hidden" name="revision" value="{{ $playlistRevision }}">
+                                <input type="hidden" name="confirm_remove" value="1" disabled>
+                                <noscript><label class="choice"><input type="checkbox" name="confirm_remove" value="1" required> Confirm track removal.</label></noscript>
+                                <button class="danger" name="action" value="remove" type="submit" aria-label="Remove {{ $item['title'] ?? 'track' }}">Remove</button>
+                                <button class="secondary cancel-confirmation" type="button" hidden>Cancel</button>
+                            </form>
+                        @endif
+                    </div>
+                @empty
+                    <p>No tracks in this playlist.</p>
+                @endforelse
+                </div>
+                @if (empty($selectedPlaylist['smart']))
+                    <form id="drag-form" method="post" class="editor-form" hidden>
+                        @csrf
+                        <input type="hidden" name="guid" value="{{ $selectedPlaylist['guid'] }}">
+                        <input type="hidden" name="title" value="{{ $selectedPlaylist['title'] }}">
+                        <input type="hidden" name="revision" value="{{ $playlistRevision }}">
+                        <input type="hidden" name="action" value="move">
+                        <input type="hidden" name="after" value="">
+                    </form>
+                @endif
+                <h3>Delete playlist</h3>
+                <form id="delete-form" method="post" action="{{ route('playlists.delete', ['playlist' => $selectedPlaylist['ratingKey']]) }}" class="editor-form">
+                    @csrf
+                    <input type="hidden" name="guid" value="{{ $selectedPlaylist['guid'] }}">
+                    <input type="hidden" name="title" value="{{ $selectedPlaylist['title'] }}">
+                    <input type="hidden" name="confirm_delete" value="1" disabled>
+                    <noscript><label class="choice"><input type="checkbox" name="confirm_delete" value="1" required> Permanently delete this playlist from Plex.</label></noscript>
+                    <button class="danger" type="submit">Delete playlist</button>
+                    <button class="secondary cancel-confirmation" type="button" hidden>Cancel</button>
+                </form>
+                <p id="edit-status" role="status" aria-live="polite"></p>
+            @else
+                <p>Select a playlist in the search tab to view and edit it.</p>
+            @endif
+        </section>
+        <section class="panel" id="create-panel" role="tabpanel" aria-labelledby="create-tab">
+            <h2>Create a playlist</h2>
             @if (count($libraries))
                 <form id="playlist-form" method="post" action="{{ route('playlists.store') }}">
                     @csrf
+                    <input type="hidden" name="form_context" value="create">
                     <label class="field" for="title">Playlist name</label>
                     <input id="title" name="title" required maxlength="150" value="{{ old('title') }}">
                     <label class="field" for="library">Music library</label>
@@ -128,6 +215,200 @@
         </section>
     </div>
 </main>
+<script>
+(() => {
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    function selectTab(tab) {
+        for (const candidate of tabs) {
+            const selected = candidate === tab;
+            candidate.setAttribute('aria-selected', String(selected));
+            candidate.tabIndex = selected ? 0 : -1;
+            document.getElementById(candidate.getAttribute('aria-controls')).hidden = !selected;
+        }
+    }
+    for (const tab of tabs) {
+        tab.addEventListener('click', () => selectTab(tab));
+        tab.addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const index = tabs.indexOf(tab);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+                : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+            selectTab(tabs[next]); tabs[next].focus();
+        });
+    }
+    @php($initialTab = old('form_context') === 'create' || old('seeds') !== null ? 'create-tab' : (request()->has('playlist') ? 'edit-tab' : ($errors->any() ? 'create-tab' : 'search-tab')))
+    selectTab(document.getElementById(@json($initialTab)));
+    const search = document.getElementById('playlist-search');
+    const results = Array.from(document.querySelectorAll('.playlist-result'));
+    search.addEventListener('input', () => {
+        const query = search.value.trim().toLocaleLowerCase();
+        let visible = 0;
+        for (const result of results) {
+            result.hidden = !result.dataset.title.toLocaleLowerCase().includes(query);
+            if (!result.hidden) visible++;
+        }
+        document.getElementById('playlist-search-status').textContent = query ? visible + (visible === 1 ? ' playlist found.' : ' playlists found.') : '';
+    });
+    let editing = false, dragging = false;
+    const trackList = document.getElementById('playlist-tracks');
+    const handles = trackList ? Array.from(trackList.querySelectorAll('.drag-handle')) : [];
+    if (handles.length > 1) {
+        document.getElementById('drag-help').hidden = false;
+        if (!('PointerEvent' in window)) document.getElementById('drag-help').textContent = 'Focus a handle and use the Up and Down arrow keys to reorder.';
+        function submitMove(row, after) {
+            if (editing) return;
+            const form = document.getElementById('drag-form');
+            form.setAttribute('action', row.querySelector('form').getAttribute('action'));
+            form.elements.namedItem('after').value = after;
+            form.requestSubmit();
+        }
+        for (const handle of handles) {
+            handle.hidden = false;
+            handle.addEventListener('keydown', event => {
+                if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                event.preventDefault();
+                if (editing || dragging) return;
+                const row = handle.closest('.playlist-track');
+                const neighbor = event.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
+                if (!neighbor) {
+                    document.getElementById('edit-status').textContent = event.key === 'ArrowUp' ? 'This track is already first.' : 'This track is already last.';
+                    return;
+                }
+                const preceding = event.key === 'ArrowUp' ? neighbor.previousElementSibling : neighbor;
+                submitMove(row, preceding?.dataset.itemId || '');
+            });
+            if ('PointerEvent' in window) handle.addEventListener('pointerdown', event => {
+                if (editing || dragging || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+                event.preventDefault();
+                dragging = true;
+                const row = handle.closest('.playlist-track');
+                const originalAfter = row.previousElementSibling?.dataset.itemId || '';
+                let after = originalAfter;
+                let marker = null;
+                let pointerX = event.clientX, pointerY = event.clientY, frame = null;
+                row.classList.add('dragging');
+
+                function position() {
+                    if (marker) marker.classList.remove('drop-before', 'drop-after');
+                    marker = document.elementFromPoint(pointerX, pointerY)?.closest('.playlist-track');
+                    if (!marker || marker.parentElement !== trackList || marker === row) {
+                        marker = null;
+                        after = originalAfter;
+                        return;
+                    }
+                    const before = pointerY < marker.getBoundingClientRect().top + marker.offsetHeight / 2;
+                    let preceding = before ? marker.previousElementSibling : marker;
+                    if (preceding === row) preceding = row.previousElementSibling;
+                    after = preceding?.dataset.itemId || '';
+                    marker.classList.add(before ? 'drop-before' : 'drop-after');
+                }
+
+                function scroll() {
+                    const edge = 60;
+                    const delta = pointerY < edge ? -12 : pointerY > window.innerHeight - edge ? 12 : 0;
+                    if (delta) { window.scrollBy(0, delta); position(); }
+                    frame = requestAnimationFrame(scroll);
+                }
+
+                function cleanup() {
+                    dragging = false;
+                    row.classList.remove('dragging');
+                    if (marker) marker.classList.remove('drop-before', 'drop-after');
+                    cancelAnimationFrame(frame);
+                    document.removeEventListener('pointermove', move);
+                    document.removeEventListener('pointerup', drop);
+                    document.removeEventListener('pointercancel', cancel);
+                    document.removeEventListener('pointerout', leave);
+                    window.removeEventListener('blur', cancel);
+                }
+
+                function move(moveEvent) {
+                    if (moveEvent.pointerId !== event.pointerId) return;
+                    pointerX = moveEvent.clientX; pointerY = moveEvent.clientY;
+                    position();
+                }
+
+                function cancel() { cleanup(); }
+
+                function leave(leaveEvent) {
+                    if (leaveEvent.pointerId === event.pointerId && leaveEvent.pointerType === 'mouse' && !leaveEvent.relatedTarget) cleanup();
+                }
+
+                function drop(dropEvent) {
+                    if (dropEvent.pointerId !== event.pointerId) return;
+                    pointerX = dropEvent.clientX; pointerY = dropEvent.clientY;
+                    position();
+                    cleanup();
+                    if (after === originalAfter || editing) return;
+                    submitMove(row, after);
+                }
+
+                document.addEventListener('pointermove', move);
+                document.addEventListener('pointerup', drop);
+                document.addEventListener('pointercancel', cancel);
+                document.addEventListener('pointerout', leave);
+                window.addEventListener('blur', cancel);
+                frame = requestAnimationFrame(scroll);
+            });
+        }
+        const focusItem = @json(request()->query('focus_item'));
+        if (@json($initialTab === 'edit-tab') && typeof focusItem === 'string') {
+            handles.find(handle => handle.closest('.playlist-track').dataset.itemId === focusItem)?.focus();
+        }
+    }
+    const resetConfirmations = [];
+    for (const form of document.querySelectorAll('.editor-form')) {
+        const cancel = form.querySelector('.cancel-confirmation');
+        const confirmation = form.querySelector('button[value="remove"]') || (form.id === 'delete-form' ? form.querySelector('button[type="submit"]') : null);
+        function resetConfirmation() {
+            if (!confirmation) return;
+            delete form.dataset.confirming;
+            confirmation.textContent = confirmation.dataset.originalText;
+            if (confirmation.dataset.originalLabel) confirmation.setAttribute('aria-label', confirmation.dataset.originalLabel);
+            if (form.id === 'delete-form') form.elements.namedItem('confirm_delete').disabled = true;
+            else form.elements.namedItem('confirm_remove').disabled = true;
+            cancel.hidden = true;
+        }
+        if (confirmation) {
+            confirmation.dataset.originalText = confirmation.textContent;
+            confirmation.dataset.originalLabel = confirmation.getAttribute('aria-label') || '';
+            resetConfirmations.push(resetConfirmation);
+            cancel.addEventListener('click', () => {
+                resetConfirmation();
+                document.getElementById('edit-status').textContent = 'Action cancelled.';
+                confirmation.focus();
+            });
+        }
+        form.addEventListener('submit', event => {
+            if (editing) { event.preventDefault(); return; }
+            if (confirmation && event.submitter === confirmation && !form.dataset.confirming) {
+                event.preventDefault();
+                form.dataset.confirming = 'true';
+                confirmation.textContent = form.id === 'delete-form' ? 'Confirm delete' : 'Confirm remove';
+                if (confirmation.dataset.originalLabel) confirmation.setAttribute('aria-label', 'Confirm '+confirmation.dataset.originalLabel);
+                if (form.id === 'delete-form') form.elements.namedItem('confirm_delete').disabled = false;
+                else form.elements.namedItem('confirm_remove').disabled = false;
+                cancel.hidden = false;
+                document.getElementById('edit-status').textContent = form.id === 'delete-form'
+                    ? 'Click Confirm delete to permanently delete this playlist.'
+                    : 'Click Confirm remove to remove this track.';
+                return;
+            }
+            editing = true;
+            document.getElementById('edit-status').textContent = 'Updating Plex. If interrupted, check Plex before retrying.';
+        });
+    }
+    window.addEventListener('pageshow', event => {
+        if (!event.persisted) return;
+        for (const reset of resetConfirmations) reset();
+        if (editing) {
+            editing = false;
+            document.getElementById('edit-status').textContent = 'Check Plex before retrying; the previous change may have succeeded.';
+        }
+    });
+})();
+</script>
 @if (count($libraries))
 <script>
 (() => {

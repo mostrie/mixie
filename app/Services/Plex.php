@@ -82,6 +82,130 @@ class Plex
         return array_values(array_filter($container['Metadata'] ?? [], fn ($playlist) => ($playlist['playlistType'] ?? null) === 'audio'));
     }
 
+    public function playlist(string $id): array
+    {
+        $playlist = $this->container('/playlists/'.$id)['Metadata'][0] ?? null;
+        if (! is_array($playlist) || (string) ($playlist['ratingKey'] ?? '') !== $id
+            || ($playlist['playlistType'] ?? null) !== 'audio'
+            || ! is_string($playlist['guid'] ?? null) || $playlist['guid'] === ''
+            || ! is_string($playlist['title'] ?? null)) {
+            throw new DomainException('The selected audio playlist is no longer available or has invalid identifiers.');
+        }
+
+        return $playlist;
+    }
+
+    public function playlistItems(string $id, bool $smart): array
+    {
+        $items = [];
+        $offset = 0;
+        do {
+            $page = $this->container('/playlists/'.$id.'/items', [
+                'X-Plex-Container-Start' => $offset, 'X-Plex-Container-Size' => 200,
+            ]);
+            $metadata = $page['Metadata'] ?? ((string) ($page['size'] ?? '') === '0' ? [] : null);
+            if (! is_array($metadata)) {
+                throw new RuntimeException('Plex returned an unexpected playlist items response.');
+            }
+            foreach ($metadata as $item) {
+                if (! is_array($item) || (! $smart && ! preg_match('/^[0-9]+$/', (string) ($item['playlistItemID'] ?? '')))) {
+                    throw new RuntimeException('Plex did not provide valid playlist item identifiers.');
+                }
+                $items[] = $item;
+            }
+            $offset += count($metadata);
+            if (isset($page['totalSize']) && (! is_numeric($page['totalSize']) || (int) $page['totalSize'] < $offset
+                || ($metadata === [] && $offset < (int) $page['totalSize']))) {
+                throw new RuntimeException('Plex returned an incomplete playlist items response.');
+            }
+        } while (isset($page['totalSize']) ? $offset < (int) $page['totalSize'] : count($metadata) === 200);
+
+        if (! $smart && count(array_unique(array_column($items, 'playlistItemID'))) !== count($items)) {
+            throw new RuntimeException('Plex returned duplicate playlist item identifiers.');
+        }
+
+        return $items;
+    }
+
+    public function playlistRevision(array $items): string
+    {
+        return hash('sha256', implode(',', array_column($items, 'playlistItemID')));
+    }
+
+    public function editPlaylist(string $id, string $guid, string $title): array
+    {
+        $playlist = $this->playlist($id);
+        if ($playlist['guid'] !== $guid || $playlist['title'] !== $title) {
+            throw new DomainException('The selected playlist changed. Reload it before making changes.');
+        }
+
+        return $playlist;
+    }
+
+    public function renamePlaylist(string $id, string $guid, string $title, string $newTitle): void
+    {
+        $this->editPlaylist($id, $guid, $title);
+        $duplicate = $this->findPlaylist($newTitle);
+        if ($duplicate !== null && ((string) $duplicate['ratingKey'] !== $id || $duplicate['guid'] !== $guid)) {
+            throw new DomainException('An audio playlist with this name already exists. Choose another name.');
+        }
+        $this->confirmWrite($this->client()->put('/playlists/'.$id.'?'.http_build_query(['title' => $newTitle], '', '&', PHP_QUERY_RFC3986))->throw());
+    }
+
+    public function deletePlaylist(string $id, string $guid, string $title): void
+    {
+        $this->editPlaylist($id, $guid, $title);
+        $this->confirmWrite($this->client()->delete('/playlists/'.$id)->throw());
+    }
+
+    public function editPlaylistItem(string $id, string $guid, string $title, string $itemId, string $revision, string $action, ?string $afterId = null): void
+    {
+        $playlist = $this->editPlaylist($id, $guid, $title);
+        if (! empty($playlist['smart'])) {
+            throw new DomainException('Tracks in smart playlists cannot be removed or reordered.');
+        }
+        $items = $this->playlistItems($id, false);
+        if (! hash_equals($this->playlistRevision($items), $revision)) {
+            throw new DomainException('The playlist tracks changed. Reload it before making changes.');
+        }
+        $ids = array_map('strval', array_column($items, 'playlistItemID'));
+        $index = array_search($itemId, $ids, true);
+        if ($index === false) {
+            throw new DomainException('The selected track is no longer in this playlist.');
+        }
+        if ($action === 'remove') {
+            $this->confirmWrite($this->client()->delete('/playlists/'.$id.'/items/'.$itemId)->throw());
+
+            return;
+        }
+
+        if ($action === 'move' && ($afterId === $itemId || ($afterId !== null && ! in_array($afterId, $ids, true)))) {
+            throw new DomainException('The target track is no longer in this playlist.');
+        }
+        if ($action === 'move' && ($ids[$index - 1] ?? null) === $afterId) {
+            throw new DomainException('The track is already in that position.');
+        }
+
+        $after = match ($action) {
+            'up' => $index > 0 ? ($ids[$index - 2] ?? null) : throw new DomainException('The track is already first.'),
+            'down' => $ids[$index + 1] ?? throw new DomainException('The track is already last.'),
+            'move' => $afterId,
+            default => throw new DomainException('Invalid playlist action.'),
+        };
+        $path = '/playlists/'.$id.'/items/'.$itemId.'/move';
+        if ($after !== null) {
+            $path .= '?'.http_build_query(['after' => $after]);
+        }
+        $this->confirmWrite($this->client()->put($path)->throw());
+    }
+
+    private function confirmWrite(Response $response): void
+    {
+        if (! $response->successful()) {
+            throw new RuntimeException('Plex did not confirm the playlist change.');
+        }
+    }
+
     public function findPlaylist(string $title): ?array
     {
         $matches = array_values(array_filter($this->playlists(), fn ($playlist) => isset($playlist['title'])

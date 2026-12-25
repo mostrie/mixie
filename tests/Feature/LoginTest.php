@@ -14,6 +14,9 @@ class LoginTest extends TestCase
         $this->get('/filters?library=1')->assertRedirect(route('login'));
         $this->get('/seed-tracks?library=1&search=ab')->assertRedirect(route('login'));
         $this->get('/seed-suggestions?library=1&seed=42')->assertRedirect(route('login'));
+        $this->post('/playlists/90/rename')->assertRedirect(route('login'));
+        $this->post('/playlists/90/delete')->assertRedirect(route('login'));
+        $this->post('/playlists/90/items/101')->assertRedirect(route('login'));
         $this->post('/playlists', [])->assertRedirect(route('login'));
     }
 
