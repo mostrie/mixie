@@ -103,11 +103,17 @@ class Plex
     {
         $choices = [];
         foreach (['genre', 'mood'] as $filter) {
-            $container = $this->container('/library/sections/'.$library.'/'.$filter, ['type' => 10]);
-            $choices[$filter] = array_values(array_filter($container['Directory'] ?? [], fn ($choice) => isset($choice['key'], $choice['title']) && preg_match('/^[0-9]+$/', (string) $choice['key'])));
+            $choices[$filter] = $this->filterChoicesFor($library, $filter);
         }
 
         return $choices;
+    }
+
+    private function filterChoicesFor(string $library, string $filter): array
+    {
+        $container = $this->container('/library/sections/'.$library.'/'.$filter, ['type' => 10]);
+
+        return array_values(array_filter($container['Directory'] ?? [], fn ($choice) => isset($choice['key'], $choice['title']) && preg_match('/^[0-9]+$/', (string) $choice['key'])));
     }
 
     public function searchSeeds(string $library, string $search): array
@@ -171,6 +177,10 @@ class Plex
 
     public function createPlaylist(string $title, string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance = 0.5, ?array $existing = null): int
     {
+        if (count($seeds) > $limit) {
+            throw new DomainException('Maximum tracks must be at least the number of selected seeds.');
+        }
+
         $libraries = array_column($this->libraries(), 'key');
         if (! in_array($library, array_map('strval', $libraries), true)) {
             throw new DomainException('The selected music library is no longer available.');
@@ -178,7 +188,7 @@ class Plex
 
         $trackIds = $this->matchingTracks($library, $seeds, $rating, $limit, $sonicDistance);
         if ($trackIds === []) {
-            throw new DomainException('No tracks matched the selected seeds. Check sonic analysis and metadata, or try different seeds or a lower rating.');
+            throw new DomainException('Select at least one seed track.');
         }
 
         $server = $this->container('/');
@@ -231,19 +241,21 @@ class Plex
 
     private function matchingTracks(string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance): array
     {
-        $tags = ['genre' => [], 'mood' => []];
+        $genres = [];
         foreach ($seeds as $seed) {
             $track = $this->container('/library/metadata/'.$seed)['Metadata'][0] ?? [];
             if (($track['type'] ?? null) !== 'track' || (string) ($track['librarySectionID'] ?? '') !== $library) {
                 throw new DomainException('A selected seed track is not in this music library.');
             }
-            foreach ($tags as $type => $_) {
-                foreach ($track[ucfirst($type)] ?? [] as $tag) {
-                    if (isset($tag['tag']) && is_string($tag['tag'])) {
-                        $tags[$type][mb_strtolower($tag['tag'])] = true;
-                    }
+            foreach ($track['Genre'] ?? [] as $tag) {
+                if (isset($tag['tag']) && is_string($tag['tag'])) {
+                    $genres[mb_strtolower($tag['tag'])] = true;
                 }
             }
+        }
+
+        if (count($seeds) === $limit) {
+            return $seeds;
         }
 
         $sources = [];
@@ -274,22 +286,19 @@ class Plex
             unset($source);
         }
 
-        if ($tags['genre'] !== [] || $tags['mood'] !== []) {
-            $choices = $this->filterChoices($library);
-            foreach ($tags as $type => $names) {
-                $keys = [];
-                foreach ($choices[$type] as $choice) {
-                    if (is_string($choice['title']) && isset($names[mb_strtolower($choice['title'])])) {
-                        $keys[] = (string) $choice['key'];
-                    }
+        if ($genres !== []) {
+            $keys = [];
+            foreach ($this->filterChoicesFor($library, 'genre') as $choice) {
+                if (is_string($choice['title']) && isset($genres[mb_strtolower($choice['title'])])) {
+                    $keys[] = (string) $choice['key'];
                 }
-                if ($keys !== []) {
-                    $sources[] = $this->libraryTracks($library, $ratingQuery + ['track.'.$type => implode(',', $keys)], $seeds, $limit);
-                }
+            }
+            if ($keys !== []) {
+                $sources[] = $this->libraryTracks($library, $ratingQuery + ['track.genre' => implode(',', $keys)], $seeds, $limit);
             }
         }
 
-        $result = [];
+        $result = array_combine($seeds, $seeds);
         while ($sources !== [] && count($result) < $limit) {
             foreach ($sources as $index => &$source) {
                 while ($source !== []) {

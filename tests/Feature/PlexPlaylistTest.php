@@ -121,7 +121,7 @@ class PlexPlaylistTest extends TestCase
             ->assertJsonPath('message', 'Could not load sonic suggestions from Plex. Check your connection and try again.');
     }
 
-    public function test_multiple_seeds_expand_results_by_genre_and_mood_with_rating(): void
+    public function test_multiple_seeds_interleave_sonic_and_genre_matches_without_mood(): void
     {
         $this->fakePlex([
             '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
@@ -145,8 +145,6 @@ class PlexPlaylistTest extends TestCase
             '*/library/sections/1/all*' => function (Request $request) {
                 if (isset($request['track.genre'])) {
                     $ids = ['42', '60', '50', '61'];
-                } elseif (isset($request['track.mood'])) {
-                    $ids = ['44', '70', '60'];
                 } else {
                     $ids = ['50', '52'];
                 }
@@ -156,18 +154,18 @@ class PlexPlaylistTest extends TestCase
         ]);
 
         $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'seeds' => ['42', '44'], 'rating' => '8', 'limit' => '5', 'sonic_distance' => '0.25'])
-            ->assertSessionHas('success', 'Playlist created in Plex. 5 matching tracks were submitted.');
+            ->assertSessionHas('success', 'Playlist created in Plex. 5 tracks were submitted.');
 
         Http::assertSent(fn (Request $request) => str_contains($request->url(), '/library/metadata/44/nearest') && (float) $request['maxDistance'] === 0.25);
         Http::assertSent(fn (Request $request) => isset($request['track.genre']) && $request['track.genre'] === '10,11' && $request['track.userRating>>'] == 7);
-        Http::assertSent(fn (Request $request) => isset($request['track.mood']) && $request['track.mood'] === '20,21' && $request['track.userRating>>'] == 7);
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/mood') || isset($request['track.mood']));
         Http::assertSent(function (Request $request) {
             if ($request->method() !== 'POST') {
                 return false;
             }
             parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
 
-            return $query['smart'] === '0' && $query['uri'] === 'server://server-123/com.plexapp.plugins.library/library/metadata/50,52,60,70,61';
+            return $query['smart'] === '0' && $query['uri'] === 'server://server-123/com.plexapp.plugins.library/library/metadata/42,44,50,52,60';
         });
     }
 
@@ -187,13 +185,29 @@ class PlexPlaylistTest extends TestCase
             },
         ]);
 
-        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'limit' => 1])->assertSessionHas('success');
+        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'limit' => 2])->assertSessionHas('success');
         Http::assertSent(fn (Request $request) => str_contains($request->url(), '/library/sections/1/all')
             && $request['X-Plex-Container-Start'] == 200);
-        Http::assertSent(fn (Request $request) => $request->method() === 'POST' && str_contains(urldecode($request->url()), '/library/metadata/99'));
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST' && str_contains(urldecode($request->url()), '/library/metadata/42,99'));
     }
 
-    public function test_seed_validation_and_no_results_do_not_create_playlists(): void
+    public function test_mood_alone_does_not_produce_playlist_matches(): void
+    {
+        $this->fakePlex([
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1, 'Mood' => [['tag' => 'Happy']],
+            ]]]]),
+            '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => []]]),
+        ]);
+
+        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'limit' => 50])
+            ->assertSessionHas('success', 'Playlist created in Plex. 1 track was submitted. Fewer tracks were available than requested; try more seeds, a broader sonic distance, or a lower rating.');
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/mood')
+            || str_contains($request->url(), '/genre'));
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST' && str_contains(urldecode($request->url()), '/library/metadata/42'));
+    }
+
+    public function test_invalid_seeds_do_not_create_playlists(): void
     {
         $this->fakePlex([
             '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => []]]),
@@ -207,8 +221,35 @@ class PlexPlaylistTest extends TestCase
         $this->postPlaylist($data + ['seeds' => ['../42']])->assertSessionHasErrors('seeds.0');
         $this->postPlaylist($data + ['seeds' => ['42', '44']])->assertSessionHasErrors('plex');
         Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/nearest'));
-        $this->postPlaylist($data)->assertSessionHasErrors('plex');
         Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
+    }
+
+    public function test_maximum_must_accommodate_all_seeds(): void
+    {
+        $this->fakePlex();
+
+        $this->from('/')->postPlaylist(['title' => 'Mix', 'library' => '1', 'seeds' => ['42', '44'], 'limit' => 1])
+            ->assertRedirect('/')
+            ->assertSessionHasErrors(['limit' => 'Maximum tracks must be at least the number of selected seeds.'])
+            ->assertSessionHasInput('seeds', ['42', '44']);
+        Http::assertNothingSent();
+    }
+
+    public function test_seeds_fill_the_maximum_even_below_the_minimum_rating(): void
+    {
+        $this->fakePlex([
+            '*/library/metadata/44' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1, 'userRating' => 1,
+            ]]]]),
+        ]);
+
+        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'seeds' => ['42', '44'], 'rating' => 10, 'limit' => 2])
+            ->assertSessionHas('success', 'Playlist created in Plex. 2 tracks were submitted.');
+
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST'
+            && str_contains(urldecode($request->url()), '/library/metadata/42,44'));
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/nearest')
+            || str_contains($request->url(), '/library/sections/1/all'));
     }
 
     public function test_rating_filter_checks_later_pages_for_sonic_matches(): void
@@ -223,8 +264,8 @@ class PlexPlaylistTest extends TestCase
             },
         ]);
 
-        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'rating' => 8, 'limit' => 1])
-            ->assertSessionHas('success', 'Playlist created in Plex. 1 matching track was submitted.');
+        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'rating' => 8, 'limit' => 2])
+            ->assertSessionHas('success', 'Playlist created in Plex. 2 tracks were submitted.');
         Http::assertSent(fn (Request $request) => str_contains($request->url(), '/library/sections/1/all')
             && $request['X-Plex-Container-Start'] == 200 && $request['track.userRating>>'] == 7);
     }
@@ -264,7 +305,7 @@ class PlexPlaylistTest extends TestCase
         ]);
 
         $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50', 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid'])
-            ->assertSessionHas('success', 'Playlist replaced in Plex. 1 matching track was submitted. Fewer tracks matched than requested; try more seeds, a broader sonic distance, or a lower rating.');
+            ->assertSessionHas('success', 'Playlist replaced in Plex. 2 tracks were submitted. Fewer tracks were available than requested; try more seeds, a broader sonic distance, or a lower rating.');
 
         $writes = Http::recorded()->map(fn ($pair) => $pair[0])->filter(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']))->values();
         $this->assertCount(2, $writes);

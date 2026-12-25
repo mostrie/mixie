@@ -88,6 +88,10 @@ class PlaylistController extends Controller
             'overwrite_guid' => ['nullable', 'string', 'max:200'],
         ]);
 
+        if (count($data['seeds']) > (int) $data['limit']) {
+            return back()->withInput()->withErrors(['limit' => 'Maximum tracks must be at least the number of selected seeds.']);
+        }
+
         try {
             $existing = $plex->findPlaylist($data['title']);
             if ($existing !== null && (! isset($data['overwrite_id'])
@@ -114,9 +118,9 @@ class PlaylistController extends Controller
         }
 
         $message = $existing === null ? 'Playlist created in Plex.' : 'Playlist replaced in Plex.';
-        $message .= " {$trackCount} matching ".($trackCount === 1 ? 'track was' : 'tracks were').' submitted.';
+        $message .= " {$trackCount} ".($trackCount === 1 ? 'track was' : 'tracks were').' submitted.';
         if ($trackCount < (int) $data['limit']) {
-            $message .= ' Fewer tracks matched than requested; try more seeds, a broader sonic distance, or a lower rating.';
+            $message .= ' Fewer tracks were available than requested; try more seeds, a broader sonic distance, or a lower rating.';
         }
 
         return redirect()->route('home')->with('success', $message);

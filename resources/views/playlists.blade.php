@@ -105,7 +105,7 @@
                     <div id="seed-results" aria-live="polite"></div>
                     <div id="seed-selection" aria-live="polite"></div>
                     <div id="seed-suggestions" aria-live="polite"></div>
-                    <p class="muted">Mixie combines sonic matches with tracks sharing any seed genre or mood. Seeds are excluded. Lower distances are more similar; sonic matches require Plex sonic analysis. The resulting regular playlist does not update automatically.</p>
+                    <p class="muted">Mixie includes all selected seeds and combines sonic matches with tracks sharing any seed genre. The minimum rating applies only to additional tracks; the maximum must accommodate all seeds. Lower distances are more similar; sonic matches require Plex sonic analysis. The resulting regular playlist does not update automatically.</p>
                     @if (session('overwrite_candidate'))
                         <div class="notice">
                             <label class="choice">
