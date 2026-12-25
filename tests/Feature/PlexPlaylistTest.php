@@ -1,0 +1,375 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
+use Tests\TestCase;
+
+class PlexPlaylistTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config(['services.plex.url' => 'http://plex.test:32400', 'services.plex.token' => 'test-token']);
+        config(['services.mixie.password' => 'a-strong-test-password']);
+        $this->withSession(['mixie_login' => hash('sha256', 'a-strong-test-password')]);
+        Http::preventStrayRequests();
+    }
+
+    private function fakePlex(array $extra = []): void
+    {
+        Http::fake($extra + [
+            '*/library/sections' => Http::response(['MediaContainer' => ['Directory' => [
+                ['key' => '1', 'title' => 'Music', 'type' => 'artist'],
+                ['key' => '2', 'title' => 'Movies', 'type' => 'movie'],
+            ]]]),
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => [
+                ['key' => '10', 'title' => 'Rock'], ['key' => '11', 'title' => 'Jazz'],
+            ]]]),
+            '*/library/sections/1/mood*' => Http::response(['MediaContainer' => ['Directory' => [
+                ['key' => '20', 'title' => 'Happy'], ['key' => '21', 'title' => 'Calm'],
+            ]]]),
+            '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => [
+                ['ratingKey' => '43', 'type' => 'track', 'librarySectionID' => 1],
+            ]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [
+                ['type' => 'track', 'librarySectionID' => 1],
+            ]]]),
+            'http://plex.test:32400/' => Http::response(['MediaContainer' => ['machineIdentifier' => 'server-123']]),
+            '*/playlists?*' => Http::response(['MediaContainer' => []], 201),
+        ]);
+    }
+
+    private function postPlaylist(array $data): TestResponse
+    {
+        return $this->post('/playlists', $data + ['seeds' => ['42']]);
+    }
+
+    public function test_lists_audio_playlists_and_music_libraries_without_loading_tracks(): void
+    {
+        $this->fakePlex([
+            '*/playlists?*' => Http::response(['MediaContainer' => ['Metadata' => [
+                ['title' => 'My Mix', 'playlistType' => 'audio', 'smart' => true],
+                ['title' => 'Videos', 'playlistType' => 'video'],
+            ]]]),
+        ]);
+
+        $this->get('/')->assertOk()->assertSee('My Mix')->assertSee('Music')->assertDontSee('Videos')->assertDontSee('Movies');
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/all'));
+    }
+
+    public function test_loads_filter_choices_and_searches_for_a_seed_only_when_requested(): void
+    {
+        $this->fakePlex([
+            '*/library/sections/1/all*' => Http::response(['MediaContainer' => ['Metadata' => [
+                ['ratingKey' => '42', 'title' => 'Song', 'grandparentTitle' => 'Artist'],
+            ]]]),
+        ]);
+
+        $this->getJson('/filters?library=1')->assertOk()->assertJsonPath('genre.0.title', 'Rock')->assertJsonPath('mood.0.key', '20');
+        $this->getJson('/seed-tracks?library=1&search=S')->assertUnprocessable();
+        $this->getJson('/seed-tracks?library=1&search=Song')->assertOk()->assertJsonPath('0.id', '42');
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), '/all')
+            && $request->hasHeader('X-Plex-Token', 'test-token')
+            && $request['title'] === 'Song' && $request['X-Plex-Container-Size'] == 20);
+    }
+
+    public function test_multiple_seeds_expand_results_by_genre_and_mood_with_rating(): void
+    {
+        $this->fakePlex([
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => [['tag' => 'Rock']], 'Mood' => [['tag' => 'Happy']],
+            ]]]]),
+            '*/library/metadata/44' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => [['tag' => 'Jazz']], 'Mood' => [['tag' => 'Happy'], ['tag' => 'Calm']],
+            ]]]]),
+            '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => [
+                ['ratingKey' => '42', 'type' => 'track', 'librarySectionID' => 1],
+                ['ratingKey' => '50', 'type' => 'track', 'librarySectionID' => 1],
+                ['ratingKey' => '51', 'type' => 'track', 'librarySectionID' => 1],
+            ]]]),
+            '*/library/metadata/44/nearest*' => Http::response(['MediaContainer' => ['Metadata' => [
+                ['ratingKey' => '50', 'type' => 'track', 'librarySectionID' => 1],
+                ['ratingKey' => '52', 'type' => 'track', 'librarySectionID' => 1],
+                ['ratingKey' => '53', 'type' => 'track', 'librarySectionID' => 2],
+            ]]]),
+            '*/library/sections/1/all*' => function (Request $request) {
+                if (isset($request['track.genre'])) {
+                    $ids = ['42', '60', '50', '61'];
+                } elseif (isset($request['track.mood'])) {
+                    $ids = ['44', '70', '60'];
+                } else {
+                    $ids = ['50', '52'];
+                }
+
+                return Http::response(['MediaContainer' => ['Metadata' => array_map(fn ($id) => ['ratingKey' => $id], $ids)]]);
+            },
+        ]);
+
+        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'seeds' => ['42', '44'], 'rating' => '8', 'limit' => '5', 'sonic_distance' => '0.25'])
+            ->assertSessionHas('success', 'Playlist created in Plex. 5 matching tracks were submitted.');
+
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), '/library/metadata/44/nearest') && (float) $request['maxDistance'] === 0.25);
+        Http::assertSent(fn (Request $request) => isset($request['track.genre']) && $request['track.genre'] === '10,11' && $request['track.userRating>>'] == 7);
+        Http::assertSent(fn (Request $request) => isset($request['track.mood']) && $request['track.mood'] === '20,21' && $request['track.userRating>>'] == 7);
+        Http::assertSent(function (Request $request) {
+            if ($request->method() !== 'POST') {
+                return false;
+            }
+            parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
+
+            return $query['smart'] === '0' && $query['uri'] === 'server://server-123/com.plexapp.plugins.library/library/metadata/50,52,60,70,61';
+        });
+    }
+
+    public function test_metadata_matches_work_without_sonic_results_and_search_later_pages(): void
+    {
+        $this->fakePlex([
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1, 'Genre' => [['tag' => 'Rock']],
+            ]]]]),
+            '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => []]]),
+            '*/library/sections/1/all*' => function (Request $request) {
+                $items = $request['X-Plex-Container-Start'] == 0
+                    ? array_fill(0, 200, ['ratingKey' => '42'])
+                    : [['ratingKey' => '99']];
+
+                return Http::response(['MediaContainer' => ['Metadata' => $items]]);
+            },
+        ]);
+
+        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'limit' => 1])->assertSessionHas('success');
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), '/library/sections/1/all')
+            && $request['X-Plex-Container-Start'] == 200);
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST' && str_contains(urldecode($request->url()), '/library/metadata/99'));
+    }
+
+    public function test_seed_validation_and_no_results_do_not_create_playlists(): void
+    {
+        $this->fakePlex([
+            '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => []]]),
+            '*/library/metadata/44' => Http::response(['MediaContainer' => ['Metadata' => [['type' => 'track', 'librarySectionID' => 2]]]]),
+        ]);
+
+        $data = ['title' => 'Mix', 'library' => '1', 'limit' => 50];
+        $this->postPlaylist($data + ['seeds' => []])->assertSessionHasErrors('seeds');
+        $this->postPlaylist($data + ['seeds' => ['42', '42']])->assertSessionHasErrors('seeds.0');
+        $this->postPlaylist($data + ['seeds' => array_map('strval', range(1, 21))])->assertSessionHasErrors('seeds');
+        $this->postPlaylist($data + ['seeds' => ['../42']])->assertSessionHasErrors('seeds.0');
+        $this->postPlaylist($data + ['seeds' => ['42', '44']])->assertSessionHasErrors('plex');
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/nearest'));
+        $this->postPlaylist($data)->assertSessionHasErrors('plex');
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
+    }
+
+    public function test_rating_filter_checks_later_pages_for_sonic_matches(): void
+    {
+        $this->fakePlex([
+            '*/library/sections/1/all*' => function (Request $request) {
+                $items = $request['X-Plex-Container-Start'] == 0
+                    ? array_map(fn ($id) => ['ratingKey' => (string) $id], range(100, 299))
+                    : [['ratingKey' => '43']];
+
+                return Http::response(['MediaContainer' => ['Metadata' => $items]]);
+            },
+        ]);
+
+        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'rating' => 8, 'limit' => 1])
+            ->assertSessionHas('success', 'Playlist created in Plex. 1 matching track was submitted.');
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), '/library/sections/1/all')
+            && $request['X-Plex-Container-Start'] == 200 && $request['track.userRating>>'] == 7);
+    }
+
+    public function test_form_restores_selected_seeds_after_an_error(): void
+    {
+        $this->fakePlex();
+        $this->withSession(['_old_input' => ['seeds' => ['42', '44'], 'seed_labels' => ['First', 'Second']]])
+            ->get('/')->assertOk()->assertSee('const oldSeeds = ["42","44"]', false)
+            ->assertSee('const oldLabels = ["First","Second"]', false)
+            ->assertDontSee('Genres (optional)');
+    }
+
+    public function test_existing_playlist_requires_confirmation(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $this->fakePlex(['*/playlists?*' => Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])]);
+
+        $this->from('/')->postPlaylist(['title' => 'my mix', 'library' => '1', 'limit' => '50'])
+            ->assertRedirect('/')->assertSessionHasErrors('title')->assertSessionHas('overwrite_candidate', [
+                'ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix',
+            ]);
+        $this->get('/')->assertOk()->assertSee('Replace the existing playlist')->assertSee('name="overwrite_id"', false);
+        Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
+    }
+
+    public function test_confirmed_overwrite_creates_before_deleting_original(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $this->fakePlex([
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '91']]]], 201),
+            '*/playlists/90' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response('', 204),
+        ]);
+
+        $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50', 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid'])
+            ->assertSessionHas('success', 'Playlist replaced in Plex. 1 matching track was submitted. Fewer tracks matched than requested; try more seeds, a broader sonic distance, or a lower rating.');
+
+        $writes = Http::recorded()->map(fn ($pair) => $pair[0])->filter(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']))->values();
+        $this->assertCount(2, $writes);
+        $this->assertSame('POST', $writes[0]->method());
+        $this->assertSame('DELETE', $writes[1]->method());
+        $this->assertStringEndsWith('/playlists/90', $writes[1]->url());
+    }
+
+    public function test_a_new_duplicate_before_creation_is_not_overwritten(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $lookups = 0;
+        $this->fakePlex([
+            '*/playlists?*' => function (Request $request) use (&$lookups, $playlist) {
+                if ($request->method() !== 'GET') {
+                    return Http::response(['MediaContainer' => []], 201);
+                }
+
+                return Http::response(['MediaContainer' => ['Metadata' => ++$lookups === 1 ? [] : [$playlist]]]);
+            },
+        ]);
+
+        $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50'])
+            ->assertSessionHasErrors('plex')->assertSessionMissing('success');
+        Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
+    }
+
+    public function test_overwrite_refuses_ambiguous_or_changed_playlist(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $this->fakePlex(['*/playlists?*' => Http::response(['MediaContainer' => ['Metadata' => [
+            $playlist, ['ratingKey' => '91', 'guid' => 'other-guid', 'title' => 'MY MIX', 'playlistType' => 'audio'],
+        ]]])]);
+
+        $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50', 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid'])
+            ->assertSessionHasErrors(['plex' => 'Multiple audio playlists have this name. Resolve the duplicates in Plex before continuing.']);
+        Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
+    }
+
+    public function test_overwrite_requires_confirmation_for_the_current_playlist_identity(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'new-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $this->fakePlex(['*/playlists?*' => Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])]);
+
+        $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50', 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid'])
+            ->assertSessionHasErrors('title')->assertSessionHas('overwrite_candidate', [
+                'ratingKey' => '90', 'guid' => 'new-guid', 'title' => 'My Mix',
+            ]);
+        Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
+    }
+
+    public function test_failed_creation_never_deletes_the_original_playlist(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $this->fakePlex([
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response('Plex error', 500),
+        ]);
+
+        $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50', 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid'])
+            ->assertSessionHasErrors('plex')->assertSessionMissing('success');
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'DELETE');
+    }
+
+    public function test_unconfirmed_new_playlist_identity_does_not_remove_original(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $this->fakePlex([
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response(['MediaContainer' => []], 201),
+        ]);
+
+        $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50', 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid'])
+            ->assertSessionHasErrors('plex')->assertSessionMissing('success');
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'DELETE');
+    }
+
+    public function test_changed_original_identity_is_not_deleted(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $this->fakePlex([
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '91']]]], 201),
+            '*/playlists/90' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'ratingKey' => '90', 'guid' => 'different-guid', 'title' => 'My Mix',
+            ]]]]),
+        ]);
+
+        $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50', 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid'])
+            ->assertSessionHasErrors(['plex' => 'The new playlist was created, but removal of the original could not be confirmed. Check Plex before retrying.']);
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'DELETE');
+    }
+
+    public function test_overwrite_warns_when_original_cannot_be_removed(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'My Mix', 'playlistType' => 'audio'];
+        $this->fakePlex([
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '91']]]], 201),
+            '*/playlists/90' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response('Plex error', 500),
+        ]);
+
+        $this->postPlaylist(['title' => 'My Mix', 'library' => '1', 'limit' => '50', 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid'])
+            ->assertSessionHasErrors(['plex' => 'The new playlist was created, but removal of the original could not be confirmed. Check Plex before retrying.'])
+            ->assertSessionMissing('success');
+    }
+
+    public function test_invalid_utf8_in_filter_choices_is_replaced(): void
+    {
+        $this->fakePlex([
+            '*/library/sections/1/genre*' => Http::response('{"MediaContainer":{"Directory":[{"key":"10","title":"Bad '.chr(0xFF).' genre"}]}}'),
+        ]);
+
+        $this->getJson('/filters?library=1')->assertOk()->assertJsonPath('genre.0.title', "Bad \u{fffd} genre");
+    }
+
+    public function test_plex_failure_is_reported_without_claiming_success(): void
+    {
+        Http::fake(['*' => Http::response('Unauthorized', 401)]);
+
+        $this->from('/')->postPlaylist(['title' => 'Mix', 'library' => '1', 'limit' => 50])
+            ->assertRedirect('/')->assertSessionHasErrors(['plex' => 'Could not confirm playlist creation. Check Plex before retrying, as it may have created the playlist.'])->assertSessionMissing('success');
+        $this->getJson('/filters?library=1')->assertStatus(502);
+    }
+
+    public function test_plex_requests_allow_slow_responses(): void
+    {
+        Http::fake(function (Request $request, array $options) {
+            $this->assertSame(10, $options['connect_timeout']);
+            $this->assertSame(60, $options['timeout']);
+
+            return Http::response(['MediaContainer' => ['Directory' => []]]);
+        });
+
+        $this->getJson('/filters?library=1')->assertOk();
+        Http::assertSentCount(2);
+    }
+
+    public function test_redirect_from_plex_does_not_count_as_playlist_creation(): void
+    {
+        $this->fakePlex(['*/playlists?*' => Http::response('', 302, ['Location' => 'http://example.test/'])]);
+
+        $this->postPlaylist(['title' => 'Mix', 'library' => '1', 'limit' => 50])
+            ->assertSessionHasErrors('plex')->assertSessionMissing('success');
+    }
+}

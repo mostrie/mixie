@@ -1,0 +1,42 @@
+# Mixie
+
+A small Laravel app to list Plex audio playlists and create playlists from music library filters.
+
+## Requirements
+
+- Docker and Docker Compose on Linux (the app uses host networking)
+- A reachable Plex Media Server, at least one music library, and a [Plex authentication token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/) with access to it
+
+## Setup
+
+Run all application commands from this directory in the container:
+
+```sh
+cp .env.example .env
+docker compose build
+```
+
+Edit `.env` and set `APP_URL` to the URL used to access Mixie, along with `PLEX_URL`, `PLEX_TOKEN`, and `MIXIE_PASSWORD` (a long, random password of at least 16 characters). Login is disabled until a password is set. Never share or commit these secrets. On Linux, set `APP_UID` and `APP_GID` to the output of `id -u` and `id -g` so container-created files remain writable.
+
+The default Plex URL, `http://127.0.0.1:32400`, points to Plex on the Docker host. Mixie uses host networking because the host-networked Plex server accepts connections on loopback. For another server, use its reachable address. Use HTTPS when connecting to Plex over an untrusted network.
+
+```sh
+docker compose run --rm app composer install
+docker compose run --rm app php artisan key:generate
+```
+
+```sh
+docker compose up -d
+```
+
+Open the configured app URL, sign in, select a music library, and search for and select one or more seed tracks (up to 20). Mixie combines up to 500 nearest sonic matches per seed with library tracks sharing any genre or mood found on the seeds. It interleaves these sources, removes duplicates and excludes the seeds. Set an optional minimum track rating and a maximum of 500 tracks. The maximum sonic distance defaults to 0.5 and can be adjusted; smaller values are more restrictive. Sonic matching requires Plex sonic analysis; metadata matches can still be found without it. The resulting regular playlist does not update automatically and may contain fewer tracks than requested.
+
+The app binds to `127.0.0.1:8091` on the host by default. Change `APP_PORT` in `.env` if needed. If a reverse proxy cannot reach the loopback listener, configure a suitable `APP_BIND_ADDRESS` and protect access to it. The password grants full access to the configured Plex account through Mixie; protect it and consider an additional access-control layer. Use HTTPS with secure cookies for remote access. For local-only HTTP development set `APP_URL=http://localhost:8091` and `SESSION_SECURE_COOKIE=false`.
+
+Run tests with `docker compose run --rm app php artisan test`. Stop the app with `docker compose down`. Application logs are in `storage/logs`. After changing `.env`, clear any cached configuration with `docker compose run --rm app php artisan config:clear`.
+
+The Plex integration uses the server's API. Seed genres and moods must be present in track metadata and available as track filters in the selected library. Ratings are the connected user's Plex track ratings. Seed search filters track titles. Library access and the resulting playlist depend on the configured token's Plex permissions. Searching large libraries can take longer.
+
+The app shows a progress indicator while a playlist is being created. Individual Plex requests allow up to 60 seconds (10 seconds to connect), but the complete operation can involve multiple requests. A reverse proxy may time out first. If the request times out or is interrupted, check Plex before retrying: the playlist may still have been created.
+
+Playlist names are checked case-insensitively against the connected account's audio playlists. If a name exists, confirm replacement or choose another name. Mixie creates the replacement before removing the original; if it cannot safely remove the original, check Plex for duplicates. If multiple existing audio playlists already share a name, resolve them in Plex before creating a playlist with that name.

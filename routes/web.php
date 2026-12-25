@@ -1,0 +1,16 @@
+<?php
+
+use App\Http\Controllers\LoginController;
+use App\Http\Controllers\PlaylistController;
+use App\Http\Middleware\RequireMixieLogin;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/login', [LoginController::class, 'show'])->name('login');
+Route::post('/login', [LoginController::class, 'login'])->middleware('throttle:5,1');
+Route::middleware(RequireMixieLogin::class)->group(function () {
+    Route::post('/logout', [LoginController::class, 'logout'])->name('logout');
+    Route::get('/', [PlaylistController::class, 'index'])->name('home');
+    Route::get('/filters', [PlaylistController::class, 'filters'])->name('filters');
+    Route::get('/seed-tracks', [PlaylistController::class, 'seeds'])->name('seeds');
+    Route::post('/playlists', [PlaylistController::class, 'store'])->name('playlists.store');
+});

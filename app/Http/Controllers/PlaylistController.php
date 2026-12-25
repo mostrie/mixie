@@ -1,0 +1,105 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\Plex;
+use DomainException;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Request;
+use RuntimeException;
+
+class PlaylistController extends Controller
+{
+    public function index(Plex $plex)
+    {
+        try {
+            return view('playlists', ['libraries' => $plex->libraries(), 'playlists' => $plex->playlists(), 'connectionError' => null]);
+        } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            report($exception);
+
+            return view('playlists', ['libraries' => [], 'playlists' => [], 'connectionError' => 'Could not connect to Plex. Check PLEX_URL and PLEX_TOKEN in your .env file.']);
+        }
+    }
+
+    public function filters(Request $request, Plex $plex)
+    {
+        $data = $request->validate([
+            'library' => ['required', 'string', 'regex:/^[0-9]+$/'],
+        ]);
+
+        try {
+            return response()->json($plex->filterChoices($data['library']));
+        } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            report($exception);
+
+            return response()->json(['message' => 'Could not load filters from Plex. Check your connection and try again.'], 502);
+        }
+    }
+
+    public function seeds(Request $request, Plex $plex)
+    {
+        $data = $request->validate([
+            'library' => ['required', 'string', 'regex:/^[0-9]+$/'],
+            'search' => ['required', 'string', 'min:2', 'max:200'],
+        ]);
+
+        try {
+            return response()->json($plex->searchSeeds($data['library'], $data['search']));
+        } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            report($exception);
+
+            return response()->json(['message' => 'Could not search Plex tracks. Check your connection and try again.'], 502);
+        }
+    }
+
+    public function store(Request $request, Plex $plex)
+    {
+        $data = $request->validate([
+            'title' => ['required', 'string', 'max:150'],
+            'library' => ['required', 'string', 'regex:/^[0-9]+$/'],
+            'rating' => ['nullable', 'integer', 'min:1', 'max:10'],
+            'limit' => ['required', 'integer', 'min:1', 'max:500'],
+            'seeds' => ['required', 'array', 'min:1', 'max:20'],
+            'seeds.*' => ['required', 'string', 'regex:/^[0-9]+$/', 'distinct'],
+            'seed_labels' => ['nullable', 'array', 'max:20'],
+            'seed_labels.*' => ['nullable', 'string', 'max:500'],
+            'sonic_distance' => ['nullable', 'in:0.25,0.35,0.5,1.0'],
+            'overwrite_id' => ['nullable', 'string', 'regex:/^[0-9]+$/'],
+            'overwrite_guid' => ['nullable', 'string', 'max:200'],
+        ]);
+
+        try {
+            $existing = $plex->findPlaylist($data['title']);
+            if ($existing !== null && (! isset($data['overwrite_id'])
+                || $data['overwrite_id'] !== (string) $existing['ratingKey']
+                || ($data['overwrite_guid'] ?? null) !== $existing['guid'])) {
+                return back()->withInput()->with('overwrite_candidate', [
+                    'ratingKey' => $existing['ratingKey'],
+                    'guid' => $existing['guid'],
+                    'title' => $existing['title'],
+                ])
+                    ->withErrors(['title' => 'An audio playlist with this name already exists. Confirm replacement below or choose another name.']);
+            }
+            if ($existing === null && isset($data['overwrite_id'])) {
+                throw new DomainException('The playlist selected for replacement no longer matches this name. Review the name and submit again.');
+            }
+
+            $trackCount = $plex->createPlaylist($data['title'], $data['library'], $data['seeds'], isset($data['rating']) ? (int) $data['rating'] : null, (int) $data['limit'], (float) ($data['sonic_distance'] ?? 0.5), $existing);
+        } catch (DomainException $exception) {
+            return back()->withInput()->withErrors(['plex' => $exception->getMessage()]);
+        } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            report($exception);
+
+            return back()->withInput()->withErrors(['plex' => 'Could not confirm playlist creation. Check Plex before retrying, as it may have created the playlist.']);
+        }
+
+        $message = $existing === null ? 'Playlist created in Plex.' : 'Playlist replaced in Plex.';
+        $message .= " {$trackCount} matching ".($trackCount === 1 ? 'track was' : 'tracks were').' submitted.';
+        if ($trackCount < (int) $data['limit']) {
+            $message .= ' Fewer tracks matched than requested; try more seeds, a broader sonic distance, or a lower rating.';
+        }
+
+        return redirect()->route('home')->with('success', $message);
+    }
+}

@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    working_dir: /var/www/html
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    environment:
+      HOME: /tmp
+      COMPOSER_HOME: /tmp/composer
+    network_mode: host
+    command: ["php", "artisan", "serve", "--host=${APP_BIND_ADDRESS:-127.0.0.1}", "--port=${APP_PORT:-8091}"]
+    volumes:
+      - .:/var/www/html
+    restart: unless-stopped
