@@ -120,22 +120,36 @@ describe('Svelte playlist interface', () => {
         expect(suggestions).not.toHaveBeenCalled();
     });
 
-    it('loads suggestions and adds a track with the current playlist revision', async () => {
+    it('generates suggestions only on request and adds tracks using the current revision', async () => {
         const suggestions = vi.fn()
-            .mockResolvedValueOnce(response([{ id: '44', title: 'Suggested', artist: 'Artist', album: 'Album' }]))
+            .mockResolvedValueOnce(response([
+                { id: '44', title: 'Suggested', artist: 'Artist', album: 'Album' },
+                { id: '45', title: 'Another', artist: 'Artist', album: 'Album' },
+            ]))
             .mockResolvedValue(response([]));
         const fetch = vi.fn()
             .mockResolvedValueOnce(response({ message: 'Track added to the playlist in Plex.' }))
             .mockResolvedValueOnce(response(details([first, second, { playlistItemID: 103, title: 'Suggested' }], 'new-revision')));
         vi.stubGlobal('fetch', fetch);
         render({}, suggestions);
+        await tick();
 
+        expect(suggestions).not.toHaveBeenCalled();
+        document.querySelector('#search-tab').click();
+        document.querySelector('#edit-tab').click();
+        await tick();
+        expect(suggestions).not.toHaveBeenCalled();
+        [...document.querySelectorAll('button')].find(button => button.textContent === 'Generate suggestions').click();
         await vi.waitFor(() => expect(document.querySelector('[aria-label="Add Suggested"]')).not.toBeNull());
         expect(new URL(suggestions.mock.calls[0][0], 'http://localhost').searchParams.get('revision')).toBe('old-revision');
         document.querySelector('[aria-label="Add Suggested"]').click();
         await vi.waitFor(() => expect(document.querySelectorAll('.playlist-track[data-id]')).toHaveLength(3));
         expect(fetch.mock.calls[0][0]).toBe('/playlists/90/tracks');
         expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ guid: 'guid', title: 'My Mix', revision: 'old-revision', track: '44' });
+        expect(suggestions).toHaveBeenCalledTimes(1);
+        expect(document.querySelector('[aria-label="Add Another"]')).not.toBeNull();
+        expect(document.querySelector('[aria-label="Add Suggested"]')).toBeNull();
+        [...document.querySelectorAll('button')].find(button => button.textContent === 'Generate suggestions').click();
         await vi.waitFor(() => expect(suggestions).toHaveBeenCalledTimes(2));
         expect(new URL(suggestions.mock.calls[1][0], 'http://localhost').searchParams.get('revision')).toBe('new-revision');
     });
@@ -144,9 +158,11 @@ describe('Svelte playlist interface', () => {
         const suggestions = vi.fn().mockRejectedValueOnce(new Error('Suggestions unavailable'))
             .mockResolvedValueOnce(response([{ id: '44', title: 'Suggested', artist: 'Artist', album: 'Album' }]));
         render({}, suggestions);
+        await tick();
 
+        [...document.querySelectorAll('button')].find(button => button.textContent === 'Generate suggestions').click();
         await vi.waitFor(() => expect(document.body.textContent).toContain('Suggestions unavailable'));
-        [...document.querySelectorAll('button')].find(button => button.textContent === 'Retry suggestions').click();
+        [...document.querySelectorAll('button')].find(button => button.textContent === 'Generate suggestions').click();
         await vi.waitFor(() => expect(document.querySelector('[aria-label="Add Suggested"]')).not.toBeNull());
     });
 
@@ -160,9 +176,16 @@ describe('Svelte playlist interface', () => {
             .mockResolvedValueOnce(response(details([second, first], 'new-revision')));
         vi.stubGlobal('fetch', fetch);
         render({}, suggestions);
-        await vi.waitFor(() => expect(suggestions).toHaveBeenCalledTimes(1));
+        await tick();
+        const generate = [...document.querySelectorAll('button')].find(button => button.textContent === 'Generate suggestions');
+        generate.click();
+        await vi.waitFor(() => expect(generate.disabled).toBe(true));
 
         document.querySelector('[data-id="101"].drag-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        await vi.waitFor(() => expect(document.querySelector('.playlist-track').dataset.id).toBe('102'));
+        expect(suggestions).toHaveBeenCalledTimes(1);
+        expect(generate.disabled).toBe(false);
+        generate.click();
         await vi.waitFor(() => expect(document.querySelector('[aria-label="Add Current"]')).not.toBeNull());
         finishOld(response([{ id: '44', title: 'Stale', artist: 'Artist', album: 'Album' }]));
         await tick();

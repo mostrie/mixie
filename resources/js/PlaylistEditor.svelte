@@ -1,5 +1,5 @@
 <script>
-    import { tick } from 'svelte';
+    import { tick, untrack } from 'svelte';
     let {
         editor,
         busy = false,
@@ -15,31 +15,48 @@
     let list = $state();
     let smart = $derived(editor.playlist.smart === true || editor.playlist.smart === 1 || editor.playlist.smart === '1');
     let ids = $derived(editor.items.map(item => String(item.playlistItemID)));
-    let suggestions = $state([]), suggestionStatus = $state(''), suggestionError = $state(''), suggestionRetry = $state(0);
+    let suggestions = $state([]), suggestionStatus = $state(''), suggestionError = $state(''), searchingSuggestions = $state(false);
+    let suggestionController;
 
     $effect(() => {
-        const id = String(editor.playlist.ratingKey);
-        const revision = editor.revision;
-        const enabled = active && !smart && !busy && !locked;
-        void suggestionRetry;
-        suggestions = []; suggestionError = '';
-        if (!enabled) { suggestionStatus = ''; return; }
+        void editor.revision;
+        void active; void smart; void busy; void locked;
+        const existing = new Set(editor.items.map(item => String(item.ratingKey)));
+        suggestions = untrack(() => suggestions.filter(track => !existing.has(track.id)));
+        searchingSuggestions = false;
+        suggestionStatus = '';
+        return () => { suggestionController?.abort(); suggestionController = undefined; };
+    });
 
-        let current = true;
-        const controller = new AbortController();
+    async function generateSuggestions() {
+        if (!active || smart || busy || locked || searchingSuggestions) return;
+        const controller = suggestionController = new AbortController();
+        searchingSuggestions = true;
+        suggestions = []; suggestionError = '';
         suggestionStatus = 'Finding suggested tracks...';
-        loadPlaylistSuggestions(id, revision, controller.signal).then(tracks => {
-            if (!current) return;
+        try {
+            const tracks = await loadPlaylistSuggestions(String(editor.playlist.ratingKey), editor.revision, controller.signal);
+            if (controller.signal.aborted) return;
             if (!Array.isArray(tracks)) throw new Error('Plex returned an unexpected suggestions response.');
             suggestions = tracks;
             suggestionStatus = tracks.length ? '' : 'No suggested tracks found.';
-        }).catch(exception => {
-            if (!current) return;
+        } catch (exception) {
+            if (controller.signal.aborted) return;
             suggestionStatus = '';
             suggestionError = exception.message;
-        });
-        return () => { current = false; controller.abort(); };
-    });
+        } finally {
+            if (!controller.signal.aborted) {
+                searchingSuggestions = false;
+                suggestionController = undefined;
+            }
+        }
+    }
+
+    async function addSuggestion(track) {
+        if (await mutate('add', null, { track: track.id })) {
+            suggestions = suggestions.filter(item => item.id !== track.id);
+        }
+    }
 
     async function move(id, after) {
         if (busy || locked) return;
@@ -151,12 +168,13 @@
     <section aria-labelledby="suggested-tracks-heading">
         <h3 id="suggested-tracks-heading">Suggested tracks</h3>
         <p>Based on sonic and genre matches for up to 20 tracks from this playlist.</p>
+        <button type="button" class="secondary" disabled={busy || locked || searchingSuggestions} onclick={generateSuggestions}>Generate suggestions</button>
         <p role="status" aria-live="polite">{suggestionStatus}</p>
-        {#if suggestionError}<p class="notice" role="alert">{suggestionError} <button type="button" class="secondary" onclick={() => suggestionRetry++}>Retry suggestions</button></p>{/if}
+        {#if suggestionError}<p class="notice" role="alert">{suggestionError}</p>{/if}
         {#each suggestions as track (track.id)}
             <div class="playlist playlist-track">
                 <span>{track.title}<small>{track.artist} · {track.album}</small></span>
-                <button type="button" disabled={busy || locked} aria-label={'Add ' + track.title} onclick={() => mutate('add', null, { track: track.id })}>Add</button>
+                <button type="button" disabled={busy || locked} aria-label={'Add ' + track.title} onclick={() => addSuggestion(track)}>Add</button>
             </div>
         {/each}
     </section>
