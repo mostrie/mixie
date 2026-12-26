@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\AutomaticPlaylistHistory;
 use App\Services\Plex;
 use DomainException;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Request;
@@ -131,7 +133,7 @@ class PlaylistController extends Controller
         }
     }
 
-    public function store(Request $request, Plex $plex)
+    public function store(Request $request, Plex $plex, AutomaticPlaylistHistory $history)
     {
         $data = $request->validate([
             'form_context' => ['nullable', 'in:create,automatic'],
@@ -168,8 +170,8 @@ class PlaylistController extends Controller
                     if (isset($data['overwrite_id'])) {
                         throw new DomainException('The automatic playlist selection expired. Submit again to select new genres.');
                     }
-                    $selection = $plex->sampleAutomaticPlaylist($data['library']);
-                    $title = $plex->automaticPlaylistTitle($selection['genres']);
+                    $selection = $plex->sampleAutomaticPlaylist($data['library'], $history->recentGenres());
+                    $title = $plex->automaticPlaylistTitle($selection['title_genres']);
                 }
             } else {
                 $title = $data['title'];
@@ -200,10 +202,14 @@ class PlaylistController extends Controller
             }
 
             if ($automatic) {
-                $trackCount = $plex->createPlaylist($title, $data['library'], $selection['seeds'], null, (int) $data['limit'], (float) ($data['sonic_distance'] ?? 0.5), $existing, array_map('mb_strtolower', $selection['genres']), false);
+                $result = $plex->createPlaylist($title, $data['library'], $selection['seeds'], null, (int) $data['limit'], (float) ($data['sonic_distance'] ?? 0.5), $existing, array_map('mb_strtolower', $selection['genres']), false);
             } else {
-                $trackCount = $plex->createPlaylist($data['title'], $data['library'], $data['seeds'], isset($data['rating']) ? (int) $data['rating'] : null, (int) $data['limit'], (float) ($data['sonic_distance'] ?? 0.5), $existing);
+                $result = $plex->createPlaylist($data['title'], $data['library'], $data['seeds'], isset($data['rating']) ? (int) $data['rating'] : null, (int) $data['limit'], (float) ($data['sonic_distance'] ?? 0.5), $existing);
             }
+        } catch (QueryException $exception) {
+            report($exception);
+
+            return back()->withInput()->withErrors(['plex' => 'Could not load automatic playlist genre history. Check the application logs before retrying.']);
         } catch (DomainException $exception) {
             return back()->withInput()->withErrors(['plex' => $exception->getMessage()]);
         } catch (ConnectionException|RequestException|RuntimeException $exception) {
@@ -212,6 +218,7 @@ class PlaylistController extends Controller
             return back()->withInput()->withErrors(['plex' => 'Could not confirm playlist creation. Check Plex before retrying, as it may have created the playlist.']);
         }
 
+        $trackCount = $result['trackCount'];
         $message = $existing === null ? 'Playlist created in Plex.' : 'Playlist replaced in Plex.';
         $message .= " {$trackCount} ".($trackCount === 1 ? 'track was' : 'tracks were').' submitted.';
         if ($automatic) {
@@ -222,7 +229,15 @@ class PlaylistController extends Controller
                 ? ' Fewer tracks were available than requested; try again or choose a broader sonic distance.'
                 : ' Fewer tracks were available than requested; try more seeds, a broader sonic distance, or a lower rating.';
         }
+        if ($automatic) {
+            try {
+                $history->record($title, $selection['genres']);
+            } catch (QueryException $exception) {
+                report($exception);
+                $message .= ' Genre history could not be saved; check the application logs.';
+            }
+        }
 
-        return redirect()->route('home')->with('success', $message);
+        return redirect()->route('home', ['playlist' => $result['id']])->with('success', $message);
     }
 }

@@ -4,7 +4,6 @@ namespace App\Services;
 
 use DomainException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
 
@@ -59,26 +58,20 @@ class PlaylistScheduler
         }
 
         try {
-            $selection = $plex->sampleAutomaticPlaylist($schedule->library);
-            $period = match (true) {
-                $now->hour < 6 => 'Night',
-                $now->hour < 12 => 'Morning',
-                $now->hour < 17 => 'Afternoon',
-                $now->hour < 21 => 'Evening',
-                default => 'Night',
-            };
-            $suffix = ' - '.$period.' '.$now->format('Y-m-d Hi').' '.Str::lower(Str::random(6));
-            $title = mb_substr($plex->automaticPlaylistTitle($selection['genres']), 0, 150 - mb_strlen($suffix)).$suffix;
+            $history = app(AutomaticPlaylistHistory::class);
+            $selection = $plex->sampleAutomaticPlaylist($schedule->library, $history->recentGenres());
+            $title = $plex->automaticPlaylistTitle($selection['title_genres'], $now);
 
             $plex->createPlaylist(
                 $title, $schedule->library, $selection['seeds'], null, $schedule->track_limit,
                 (float) $schedule->sonic_distance, selectedGenres: array_map('mb_strtolower', $selection['genres']),
                 includeSeeds: false,
-                created: function (array $playlist) {
+                created: function (array $playlist) use ($history, $selection) {
                     DB::table('scheduled_playlists')->insert([
                         'plex_id' => (string) $playlist['ratingKey'], 'guid' => $playlist['guid'],
                         'title' => $playlist['title'], 'created_at' => now(), 'updated_at' => now(),
                     ]);
+                    $history->record($playlist['title'], $selection['genres']);
                 },
             );
 

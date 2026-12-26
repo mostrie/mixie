@@ -8,7 +8,7 @@ const second = { playlistItemID: 102, title: 'Second' };
 const details = (items = [first, second], revision = 'old-revision') => ({ playlist, items, revision });
 const response = body => ({ ok: true, redirected: false, headers: { get: () => 'application/json' }, json: async () => body });
 const routes = {
-    logout: '/logout', store: '/playlists', seeds: '/seed-tracks', suggestions: '/seed-suggestions',
+    logout: '/logout', store: '/playlists', genreHistory: '/automatic-playlist-genres', seeds: '/seed-tracks', suggestions: '/seed-suggestions',
     details: '/playlists/__PLAYLIST__/details', rename: '/playlists/__PLAYLIST__/rename',
     delete: '/playlists/__PLAYLIST__/delete', item: '/playlists/__PLAYLIST__/items/__ITEM__',
     playlistSuggestions: '/playlists/__PLAYLIST__/suggestions', add: '/playlists/__PLAYLIST__/tracks',
@@ -49,8 +49,20 @@ afterEach(async () => {
 });
 
 describe('Svelte playlist interface', () => {
+    it('opens a selected newly created playlist in the editor with its success message', async () => {
+        render({ success: 'Playlist created in Plex. 2 tracks were submitted.' });
+        await tick();
+
+        expect(document.querySelector('#edit-tab').getAttribute('aria-selected')).toBe('true');
+        expect(document.querySelector('#edit-panel').hidden).toBe(false);
+        expect(document.querySelector('#edit-panel h2').textContent).toBe('My Mix');
+        expect(document.querySelector('[aria-label="Edit playlist name"]')).not.toBeNull();
+        expect(document.querySelector('.toast').textContent).toContain('Playlist created in Plex.');
+    });
+
     it('saves selected schedule hours with the configured settings', async () => {
-        const fetch = vi.fn().mockResolvedValue(response({ schedule: null, tracked: [], timezone: 'UTC' }));
+        const fetch = vi.fn(target => Promise.resolve(response(String(target).includes('automatic-playlist-genres')
+            ? [] : { schedule: null, tracked: [], timezone: 'UTC' })));
         vi.stubGlobal('fetch', fetch);
         render();
         document.querySelector('#schedule-tab').click();
@@ -58,9 +70,32 @@ describe('Svelte playlist interface', () => {
         const runHours = document.querySelectorAll('.schedule-hours')[0].querySelectorAll('input');
         runHours[15].click();
         document.querySelector('#schedule-panel form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-        const body = JSON.parse(fetch.mock.calls[1][1].body);
+        await vi.waitFor(() => expect(fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(true));
+        const body = JSON.parse(fetch.mock.calls.find(([, options]) => options?.method === 'POST')[1].body);
         expect(body).toMatchObject({ library: '1', hours: [15], track_limit: 50, max_playlists: 10 });
+    });
+
+    it('shows shared recent genre history in automatic and schedule sections', async () => {
+        const history = [{ id: 1, genre: 'Jazz', playlist_title: 'Recent Mix', created_at: '2026-12-26 15:00:00' }];
+        const fetch = vi.fn(target => Promise.resolve(response(String(target).includes('automatic-playlist-genres')
+            ? history : { schedule: null, tracked: [], timezone: 'UTC' })));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        document.querySelector('#automatic-tab').click();
+        await vi.waitFor(() => expect(document.querySelector('#automatic-panel tbody')?.textContent).toContain('Jazz'));
+        expect(document.querySelector('#automatic-panel tbody').textContent).toContain('Recent Mix');
+
+        document.querySelector('#schedule-tab').click();
+        await vi.waitFor(() => expect(document.querySelector('#schedule-panel tbody')?.textContent).toContain('Jazz'));
+        expect(fetch.mock.calls.filter(([url]) => url === '/automatic-playlist-genres')).toHaveLength(2);
+    });
+
+    it('reports an error when genre history cannot be loaded', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ...response({}), ok: false }));
+        render();
+        document.querySelector('#automatic-tab').click();
+        await vi.waitFor(() => expect(document.querySelector('#automatic-panel [role="alert"]')?.textContent)
+            .toContain('Could not load automatic playlist genre history.'));
     });
 
     it('explains that automatic playlist names are generated from the selected genres', async () => {

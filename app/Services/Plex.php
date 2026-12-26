@@ -7,6 +7,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use JsonException;
@@ -460,7 +461,7 @@ class Plex
         return array_values($suggestions);
     }
 
-    public function sampleAutomaticPlaylist(string $library): array
+    public function sampleAutomaticPlaylist(string $library, array $avoidGenres = []): array
     {
         if (! in_array($library, array_map('strval', array_column($this->libraries(), 'key')), true)) {
             throw new DomainException('The selected music library is no longer available.');
@@ -523,10 +524,18 @@ class Plex
             throw new DomainException('The sampled recently played tracks have fewer than three available genres. Play more tagged music in this library and try again.');
         }
 
-        $selected = array_keys($genres);
-        shuffle($selected);
-        $selected = array_slice($selected, 0, min(4, count($selected)));
+        $avoid = array_fill_keys(array_map('mb_strtolower', $avoidGenres), true);
+        $fresh = array_values(array_filter(array_keys($genres), fn ($genre) => ! isset($avoid[$genre])));
+        $recent = array_values(array_filter(array_keys($genres), fn ($genre) => isset($avoid[$genre])));
+        shuffle($fresh);
+        shuffle($recent);
+        $selected = count($fresh) >= 3
+            ? array_slice($fresh, 0, 4)
+            : array_merge($fresh, array_slice($recent, 0, 3 - count($fresh)));
         sort($selected);
+        $counts = array_map(fn ($ids) => count(array_unique($ids)), $genres);
+        $titleGenres = $selected;
+        usort($titleGenres, fn ($a, $b) => ($counts[$b] <=> $counts[$a]) ?: strcmp($a, $b));
         $seeds = [];
         foreach ($selected as $genre) {
             $seeds[$genres[$genre][0]] = $genres[$genre][0];
@@ -534,15 +543,28 @@ class Plex
         return [
             'seeds' => array_values($seeds),
             'genres' => array_map(fn ($genre) => $choices[$genre], $selected),
+            'title_genres' => array_map(fn ($genre) => $choices[$genre], array_slice($titleGenres, 0, 2)),
         ];
     }
 
-    public function automaticPlaylistTitle(array $genres): string
+    public function automaticPlaylistTitle(array $genres, ?Carbon $createdAt = null): string
     {
-        return implode(' / ', array_map(fn ($genre) => mb_substr(trim($genre), 0, 32), $genres)) . ' Mix';
+        $createdAt ??= now();
+        $period = match (true) {
+            $createdAt->hour < 6 => 'Night',
+            $createdAt->hour < 12 => 'Morning',
+            $createdAt->hour < 17 => 'Afternoon',
+            $createdAt->hour < 21 => 'Evening',
+            default => 'Night',
+        };
+        $prefix = $createdAt->format('l').' '.$period.' [';
+        $genreList = implode('/', array_map(fn ($genre) => mb_substr(trim($genre), 0, 32), array_slice($genres, 0, 2)));
+
+        return $prefix.rtrim(mb_substr($genreList, 0, 149 - mb_strlen($prefix)), '/').']';
     }
 
-    public function createPlaylist(string $title, string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance = 0.5, ?array $existing = null, ?array $selectedGenres = null, bool $includeSeeds = true, ?callable $created = null): int
+    /** @return array{id: string, trackCount: int} */
+    public function createPlaylist(string $title, string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance = 0.5, ?array $existing = null, ?array $selectedGenres = null, bool $includeSeeds = true, ?callable $created = null): array
     {
         if ($includeSeeds && count($seeds) > $limit) {
             throw new DomainException('Maximum tracks must be at least the number of selected seeds.');
@@ -574,12 +596,15 @@ class Plex
             throw new RuntimeException('Plex did not confirm playlist creation.');
         }
 
+        $metadata = $this->decodeContainer($response)['Metadata'][0] ?? null;
+        $id = is_array($metadata) ? ($metadata['ratingKey'] ?? null) : null;
+        if ((! is_string($id) && ! is_int($id)) || ! preg_match('/^[0-9]+$/', (string) $id)
+            || ($existing !== null && (string) $id === (string) $existing['ratingKey'])) {
+            throw new RuntimeException('Plex did not confirm the new playlist identifier.');
+        }
+        $id = (string) $id;
+
         if ($created !== null) {
-            $metadata = $this->decodeContainer($response)['Metadata'][0] ?? [];
-            $id = (string) ($metadata['ratingKey'] ?? '');
-            if (! preg_match('/^[0-9]+$/', $id)) {
-                throw new RuntimeException('Plex did not confirm the new playlist identifier.');
-            }
             $playlist = $this->playlist($id);
             if ($playlist['title'] !== $title) {
                 throw new RuntimeException('The new playlist could not be verified.');
@@ -588,12 +613,6 @@ class Plex
         }
 
         if ($existing !== null) {
-            $created = $this->decodeContainer($response)['Metadata'][0] ?? [];
-            $newId = (string) ($created['ratingKey'] ?? '');
-            if (! preg_match('/^[0-9]+$/', $newId) || $newId === (string) $existing['ratingKey']) {
-                throw new RuntimeException('Plex did not confirm the new playlist identifier.');
-            }
-
             try {
                 $original = $this->container('/playlists/' . $existing['ratingKey'])['Metadata'][0] ?? [];
                 if (
@@ -614,7 +633,7 @@ class Plex
             }
         }
 
-        return count($trackIds);
+        return ['id' => $id, 'trackCount' => count($trackIds)];
     }
 
     private function matchingTracks(string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance, array $excluded = [], bool $genreFirst = false, ?array $selectedGenres = null, bool $includeSeeds = true): array

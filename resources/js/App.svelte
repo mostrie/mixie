@@ -3,6 +3,7 @@
     import AutomaticBuilder from './AutomaticBuilder.svelte';
     import PlaylistEditor from './PlaylistEditor.svelte';
     import PlaylistSchedule from './PlaylistSchedule.svelte';
+    import GenreHistory from './GenreHistory.svelte';
     import { untrack } from 'svelte';
     let { data } = $props();
     const initial = untrack(() => data);
@@ -198,7 +199,7 @@
         {:else}<h2>View and edit playlist</h2>{#if !error}<p>Select a playlist in the search tab to view and edit it.</p>{/if}{/if}
     </div>
     <div class="panel" id="create-panel" role="tabpanel" aria-labelledby="create-tab" tabindex="0" hidden={active !== 'create'}><Builder {data} /></div>
-    <div class="panel" id="automatic-panel" role="tabpanel" aria-labelledby="automatic-tab" tabindex="0" hidden={active !== 'automatic'}><AutomaticBuilder {data} /></div>
+    <div class="panel" id="automatic-panel" role="tabpanel" aria-labelledby="automatic-tab" tabindex="0" hidden={active !== 'automatic'}><AutomaticBuilder {data} />{#if active === 'automatic'}<GenreHistory url={data.routes.genreHistory} />{/if}</div>
     <div class="panel" id="schedule-panel" role="tabpanel" aria-labelledby="schedule-tab" tabindex="0" hidden={active !== 'schedule'}>{#if active === 'schedule'}<PlaylistSchedule {data} />{/if}</div>
 </main>
 

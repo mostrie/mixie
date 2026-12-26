@@ -5,6 +5,7 @@ use App\Http\Controllers\PlaylistController;
 use App\Http\Controllers\PlaylistEditorController;
 use App\Http\Controllers\PlaylistScheduleController;
 use App\Http\Middleware\RequireMixieLogin;
+use App\Services\AutomaticPlaylistHistory;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/login', [LoginController::class, 'show'])->name('login');
@@ -16,6 +17,7 @@ Route::middleware(RequireMixieLogin::class)->group(function () {
     Route::get('/seed-tracks', [PlaylistController::class, 'seeds'])->name('seeds');
     Route::get('/seed-suggestions', [PlaylistController::class, 'suggestions'])->name('seed-suggestions');
     Route::post('/playlists', [PlaylistController::class, 'store'])->name('playlists.store');
+    Route::get('/automatic-playlist-genres', fn (AutomaticPlaylistHistory $history) => response()->json($history->recent()))->name('automatic-playlist-genres');
     Route::get('/playlist-schedule', [PlaylistScheduleController::class, 'show'])->name('playlist-schedule.show');
     Route::post('/playlist-schedule', [PlaylistScheduleController::class, 'save'])->name('playlist-schedule.save');
     Route::post('/playlist-schedule/resume', [PlaylistScheduleController::class, 'resume'])->name('playlist-schedule.resume');

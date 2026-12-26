@@ -32,7 +32,7 @@ input, select, button { font: inherit; border-radius: 8px; padding: 9px 11px; }
 input, select { background: #101117; color: #fff; border: 1px solid #454754; width: 100%; }
 button { border: 0; background: #e5a944; color: #19130a; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: .5; cursor: not-allowed; }
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, [role="tabpanel"]:focus-visible, .track-list:focus-visible, .suggestion-list:focus-visible { outline: 2px solid #f1b85d; outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, [role="tabpanel"]:focus-visible, .track-list:focus-visible, .suggestion-list:focus-visible, .genre-history-scroll:focus-visible { outline: 2px solid #f1b85d; outline-offset: 2px; }
 .secondary { background: #343643; color: #fff; }
 .danger { background: #7e3434; color: #fff; }
 label.field { display: block; font-size: .9rem; margin: 14px 0 6px; }
@@ -79,6 +79,10 @@ label.field { display: block; font-size: .9rem; margin: 14px 0 6px; }
 .choice input { width: auto; accent-color: #e5a944; }
 .choice span { overflow-wrap: anywhere; }
 .schedule-hours { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); margin-top: 16px; }
+.genre-history { margin-top: 24px; }
+.genre-history-scroll { max-height: 320px; overflow: auto; }
+.genre-history table { width: 100%; border-collapse: collapse; text-align: left; }
+.genre-history th, .genre-history td { padding: 8px; border-bottom: 1px solid #30323e; overflow-wrap: anywhere; }
 .seed-results button, .seed-suggestions button { display: block; width: 100%; text-align: left; margin-top: 6px; overflow-wrap: anywhere; }
 .creation-status { display: flex; align-items: flex-start; gap: 12px; margin-top: 16px; }
 .spinner { flex: 0 0 20px; width: 20px; height: 20px; border: 3px solid #6f6045; border-top-color: #f1b85d; border-radius: 50%; animation: spin .8s linear infinite; }

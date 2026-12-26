@@ -1,5 +1,6 @@
 <script>
     import { onMount } from 'svelte';
+    import GenreHistory from './GenreHistory.svelte';
     let { data } = $props();
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
     const hoursOfDay = Array.from({ length: 24 }, (_, hour) => hour);
@@ -100,4 +101,5 @@
             {/if}
         </div>
     {/each}
+    <GenreHistory url={data.routes.genreHistory} />
 {/if}
