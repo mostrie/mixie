@@ -12,6 +12,8 @@ const routes = {
     details: '/playlists/__PLAYLIST__/details', rename: '/playlists/__PLAYLIST__/rename',
     delete: '/playlists/__PLAYLIST__/delete', item: '/playlists/__PLAYLIST__/items/__ITEM__',
     playlistSuggestions: '/playlists/__PLAYLIST__/suggestions', add: '/playlists/__PLAYLIST__/tracks',
+    schedule: '/playlist-schedule', scheduleResume: '/playlist-schedule/resume',
+    scheduleForget: '/playlist-schedule/__RECORD__/forget',
 };
 let app;
 
@@ -47,6 +49,20 @@ afterEach(async () => {
 });
 
 describe('Svelte playlist interface', () => {
+    it('saves selected schedule hours with the configured settings', async () => {
+        const fetch = vi.fn().mockResolvedValue(response({ schedule: null, tracked: [], timezone: 'UTC' }));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        document.querySelector('#schedule-tab').click();
+        await vi.waitFor(() => expect(document.querySelector('#schedule-library')).not.toBeNull());
+        const runHours = document.querySelectorAll('.schedule-hours')[0].querySelectorAll('input');
+        runHours[15].click();
+        document.querySelector('#schedule-panel form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+        const body = JSON.parse(fetch.mock.calls[1][1].body);
+        expect(body).toMatchObject({ library: '1', hours: [15], track_limit: 50, max_playlists: 10 });
+    });
+
     it('explains that automatic playlist names are generated from the selected genres', async () => {
         render();
         await tick();

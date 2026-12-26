@@ -2,6 +2,7 @@
     import Builder from './Builder.svelte';
     import AutomaticBuilder from './AutomaticBuilder.svelte';
     import PlaylistEditor from './PlaylistEditor.svelte';
+    import PlaylistSchedule from './PlaylistSchedule.svelte';
     import { untrack } from 'svelte';
     let { data } = $props();
     const initial = untrack(() => data);
@@ -126,7 +127,7 @@
     function tabKey(event, index) {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
-        const names = ['search', 'edit', 'create', 'automatic'];
+        const names = ['search', 'edit', 'create', 'automatic', 'schedule'];
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? names.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + names.length) % names.length;
         active = names[next];
         document.getElementById(names[next] + '-tab').focus();
@@ -152,7 +153,7 @@
         </button>
         <div class="navigation {menuOpen ? 'open' : ''}" id="navigation" bind:this={navigation}>
             <div class="tabs" role="tablist" aria-label="Playlist sections">
-                {#each [{id: 'search', label: 'Search playlists'}, {id: 'edit', label: 'View and edit'}, {id: 'create', label: 'Create playlist'}, {id: 'automatic', label: 'Automatic playlist'}] as tab, index}
+                {#each [{id: 'search', label: 'Search playlists'}, {id: 'edit', label: 'View and edit'}, {id: 'create', label: 'Create playlist'}, {id: 'automatic', label: 'Automatic playlist'}, {id: 'schedule', label: 'Schedule'}] as tab, index}
                     <button type="button" role="tab" id={tab.id + '-tab'} aria-controls={tab.id + '-panel'} aria-selected={active === tab.id} tabindex={active === tab.id ? 0 : -1} onclick={() => selectTab(tab.id)} onkeydown={event => tabKey(event, index)}>
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             {#if tab.id === 'search'}<circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/>
@@ -198,6 +199,7 @@
     </div>
     <div class="panel" id="create-panel" role="tabpanel" aria-labelledby="create-tab" tabindex="0" hidden={active !== 'create'}><Builder {data} /></div>
     <div class="panel" id="automatic-panel" role="tabpanel" aria-labelledby="automatic-tab" tabindex="0" hidden={active !== 'automatic'}><AutomaticBuilder {data} /></div>
+    <div class="panel" id="schedule-panel" role="tabpanel" aria-labelledby="schedule-tab" tabindex="0" hidden={active !== 'schedule'}>{#if active === 'schedule'}<PlaylistSchedule {data} />{/if}</div>
 </main>
 
 <div class="toast {(!busy && !error) ? 'success' : ''}" hidden={!busy && !message && !error}>

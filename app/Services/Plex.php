@@ -542,7 +542,7 @@ class Plex
         return implode(' / ', array_map(fn ($genre) => mb_substr(trim($genre), 0, 32), $genres)) . ' Mix';
     }
 
-    public function createPlaylist(string $title, string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance = 0.5, ?array $existing = null, ?array $selectedGenres = null, bool $includeSeeds = true): int
+    public function createPlaylist(string $title, string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance = 0.5, ?array $existing = null, ?array $selectedGenres = null, bool $includeSeeds = true, ?callable $created = null): int
     {
         if ($includeSeeds && count($seeds) > $limit) {
             throw new DomainException('Maximum tracks must be at least the number of selected seeds.');
@@ -572,6 +572,19 @@ class Plex
         $response = $this->client()->post('/playlists?' . $parameters)->throw();
         if (! $response->successful()) {
             throw new RuntimeException('Plex did not confirm playlist creation.');
+        }
+
+        if ($created !== null) {
+            $metadata = $this->decodeContainer($response)['Metadata'][0] ?? [];
+            $id = (string) ($metadata['ratingKey'] ?? '');
+            if (! preg_match('/^[0-9]+$/', $id)) {
+                throw new RuntimeException('Plex did not confirm the new playlist identifier.');
+            }
+            $playlist = $this->playlist($id);
+            if ($playlist['title'] !== $title) {
+                throw new RuntimeException('The new playlist could not be verified.');
+            }
+            $created($playlist);
         }
 
         if ($existing !== null) {

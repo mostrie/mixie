@@ -36,6 +36,9 @@ window.mixieBootstrap = @js([
     'routes' => [
         'logout' => route('logout'),
         'store' => route('playlists.store'),
+        'schedule' => route('playlist-schedule.show'),
+        'scheduleResume' => route('playlist-schedule.resume'),
+        'scheduleForget' => route('playlist-schedule.forget', ['record' => '__RECORD__']),
         'seeds' => route('seeds'),
         'suggestions' => route('seed-suggestions'),
         'details' => route('playlists.details', ['playlist' => '__PLAYLIST__']),

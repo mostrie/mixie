@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Services\Plex;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
+use RuntimeException;
 use Tests\TestCase;
 
 class PlexPlaylistTest extends TestCase
@@ -210,6 +212,41 @@ class PlexPlaylistTest extends TestCase
                 && count($ids) === 4 && count(array_unique($ids)) === 4
                 && array_intersect($ids, ['42', '44', '46']) === []
                 && in_array('60', $ids, true) && count(array_intersect($ids, ['50', '51', '52'])) === 3;
+        });
+    }
+
+    public function test_scheduled_creation_confirms_plex_identity_before_tracking(): void
+    {
+        $this->fakePlex([
+            '*/playlists/91' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'ratingKey' => '91', 'guid' => 'new-guid', 'title' => 'Scheduled', 'playlistType' => 'audio',
+            ]]]]),
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'POST'
+                ? Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '91']]]], 201)
+                : Http::response(['MediaContainer' => ['Metadata' => []]]),
+        ]);
+        $tracked = null;
+        app(Plex::class)->createPlaylist('Scheduled', '1', ['42'], null, 1, created: function ($playlist) use (&$tracked) {
+            $tracked = $playlist;
+        });
+        $this->assertSame('new-guid', $tracked['guid']);
+        Http::assertSent(fn (Request $request) => $request->method() === 'GET' && str_ends_with($request->url(), '/playlists/91'));
+    }
+
+    public function test_scheduled_creation_does_not_track_a_changed_plex_identity(): void
+    {
+        $this->fakePlex([
+            '*/playlists/91' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'ratingKey' => '91', 'guid' => 'new-guid', 'title' => 'Different', 'playlistType' => 'audio',
+            ]]]]),
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'POST'
+                ? Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '91']]]], 201)
+                : Http::response(['MediaContainer' => ['Metadata' => []]]),
+        ]);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('The new playlist could not be verified.');
+        app(Plex::class)->createPlaylist('Scheduled', '1', ['42'], null, 1, created: function () {
+            $this->fail('An unverified playlist must not be tracked.');
         });
     }
 

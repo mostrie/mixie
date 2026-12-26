@@ -11,3 +11,15 @@ services:
     volumes:
       - .:/var/www/html
     restart: unless-stopped
+  scheduler:
+    build: .
+    working_dir: /var/www/html
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    environment:
+      HOME: /tmp
+      COMPOSER_HOME: /tmp/composer
+    network_mode: host
+    command: ["php", "artisan", "schedule:work"]
+    volumes:
+      - .:/var/www/html
+    restart: unless-stopped

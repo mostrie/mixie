@@ -78,12 +78,13 @@ label.field { display: block; font-size: .9rem; margin: 14px 0 6px; }
 .choice { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
 .choice input { width: auto; accent-color: #e5a944; }
 .choice span { overflow-wrap: anywhere; }
+.schedule-hours { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); margin-top: 16px; }
 .seed-results button, .seed-suggestions button { display: block; width: 100%; text-align: left; margin-top: 6px; overflow-wrap: anywhere; }
 .creation-status { display: flex; align-items: flex-start; gap: 12px; margin-top: 16px; }
 .spinner { flex: 0 0 20px; width: 20px; height: 20px; border: 3px solid #6f6045; border-top-color: #f1b85d; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
-@media (max-width: 850px) {
+@media (max-width: 1050px) {
     main { padding: 16px 16px 32px; }
     .topbar { flex-wrap: wrap; justify-content: space-between; gap: 0; padding-bottom: 12px; margin-bottom: 16px; }
     .menu-toggle { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; background: none; color: #eeeef2; }

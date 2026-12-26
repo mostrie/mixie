@@ -1,0 +1,157 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Services\PlaylistScheduler;
+use App\Services\Plex;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Mockery;
+use RuntimeException;
+use Tests\TestCase;
+
+class PlaylistScheduleTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['services.mixie.password' => 'a-strong-test-password', 'app.timezone' => 'UTC']);
+        $this->travelTo(now()->setDate(2026, 12, 26)->setTime(15, 0));
+    }
+
+    private function settings(array $overrides = []): array
+    {
+        return array_replace([
+            'enabled' => true, 'library' => '1', 'track_limit' => 23, 'sonic_distance' => '0.35',
+            'hours' => [15], 'max_playlists' => 1,
+        ], $overrides);
+    }
+
+    private function authenticate(): void
+    {
+        $this->withSession(['mixie_login' => hash('sha256', 'a-strong-test-password')]);
+    }
+
+    public function test_schedule_routes_require_login_and_validate_settings(): void
+    {
+        $this->get('/playlist-schedule')->assertRedirect(route('login'));
+        $this->post('/playlist-schedule', [])->assertRedirect(route('login'));
+        $this->post('/playlist-schedule/resume', [])->assertRedirect(route('login'));
+        $this->authenticate();
+        $this->postJson('/playlist-schedule', $this->settings(['hours' => [24], 'track_limit' => 501]))
+            ->assertUnprocessable()->assertJsonValidationErrors(['hours.0', 'track_limit']);
+        $this->postJson('/playlist-schedule', $this->settings())->assertOk()->assertJsonPath('schedule.hours.0', 15);
+        $this->getJson('/playlist-schedule')->assertOk()->assertJsonPath('timezone', 'UTC');
+    }
+
+    public function test_schedule_runs_once_and_replaces_only_the_tracked_oldest_after_creation(): void
+    {
+        $this->authenticate();
+        $this->postJson('/playlist-schedule', $this->settings())->assertOk();
+        DB::table('scheduled_playlists')->insert([
+            'plex_id' => '90', 'guid' => 'old-guid', 'title' => 'Old', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $plex = Mockery::mock(Plex::class);
+        $plex->shouldReceive('sampleAutomaticPlaylist')->once()->with('1')->ordered()
+            ->andReturn(['seeds' => ['42'], 'genres' => ['Rock', 'Jazz', 'Pop']]);
+        $plex->shouldReceive('automaticPlaylistTitle')->once()->ordered()->andReturn('Rock Mix');
+        $plex->shouldReceive('createPlaylist')->once()->ordered()->andReturnUsing(
+            function ($title, $library, $seeds, $rating, $limit, $distance, $existing, $genres, $includeSeeds, $created) {
+                $this->assertStringContainsString('Afternoon 2026-12-26 1500', $title);
+                $this->assertSame(['1', ['42'], null, 23, 0.35, null, ['rock', 'jazz', 'pop'], false],
+                    [$library, $seeds, $rating, $limit, $distance, $existing, $genres, $includeSeeds]);
+                $created(['ratingKey' => '91', 'guid' => 'new-guid', 'title' => $title]);
+
+                return 23;
+            }
+        );
+        $plex->shouldReceive('deletePlaylist')->once()->ordered()->with('90', 'old-guid', 'Old')
+            ->andReturnUsing(function () {
+                $this->assertDatabaseHas('scheduled_playlists', ['plex_id' => '91']);
+            });
+        $scheduler = app(PlaylistScheduler::class);
+        $scheduler->run($plex);
+        $scheduler->run($plex);
+        $this->assertDatabaseMissing('scheduled_playlists', ['plex_id' => '90']);
+        $this->assertDatabaseHas('playlist_schedules', ['id' => 1, 'pending' => false, 'last_slot' => '2026-12-26 15']);
+    }
+
+    public function test_unselected_hours_and_disabled_schedule_never_run(): void
+    {
+        $this->authenticate();
+        $this->postJson('/playlist-schedule', $this->settings(['hours' => [14]]))->assertOk();
+        $plex = Mockery::mock(Plex::class);
+        app(PlaylistScheduler::class)->run($plex);
+        $this->postJson('/playlist-schedule', $this->settings(['enabled' => false]))->assertOk();
+        app(PlaylistScheduler::class)->run($plex);
+        $this->assertDatabaseHas('playlist_schedules', ['id' => 1, 'last_slot' => null]);
+    }
+
+    public function test_failed_generation_pauses_until_explicit_review_without_retrying(): void
+    {
+        $this->authenticate();
+        $this->postJson('/playlist-schedule', $this->settings())->assertOk();
+        $plex = Mockery::mock(Plex::class);
+        $plex->shouldReceive('sampleAutomaticPlaylist')->once()->andThrow(new RuntimeException('Plex failure'));
+        app(PlaylistScheduler::class)->run($plex);
+        app(PlaylistScheduler::class)->run($plex);
+        $this->assertDatabaseHas('playlist_schedules', ['id' => 1, 'pending' => true]);
+        $this->postJson('/playlist-schedule', $this->settings())->assertStatus(409);
+        $this->postJson('/playlist-schedule/resume', [])->assertUnprocessable();
+        $this->postJson('/playlist-schedule/resume', ['confirmed' => true])->assertOk()->assertJsonPath('schedule.pending', false);
+        app(PlaylistScheduler::class)->run($plex);
+    }
+
+    public function test_failed_removal_keeps_both_records_and_pauses_without_retrying(): void
+    {
+        $this->authenticate();
+        $this->postJson('/playlist-schedule', $this->settings())->assertOk();
+        DB::table('scheduled_playlists')->insert([
+            'plex_id' => '90', 'guid' => 'old-guid', 'title' => 'Old', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $plex = Mockery::mock(Plex::class);
+        $plex->shouldReceive('sampleAutomaticPlaylist')->once()->andReturn(['seeds' => ['42'], 'genres' => ['Rock']]);
+        $plex->shouldReceive('automaticPlaylistTitle')->once()->andReturn('Rock Mix');
+        $plex->shouldReceive('createPlaylist')->once()->andReturnUsing(
+            function ($title, $library, $seeds, $rating, $limit, $distance, $existing, $genres, $includeSeeds, $created) {
+                $created(['ratingKey' => '91', 'guid' => 'new-guid', 'title' => $title]);
+
+                return 1;
+            }
+        );
+        $plex->shouldReceive('deletePlaylist')->once()->with('90', 'old-guid', 'Old')->andThrow(new RuntimeException('Timeout'));
+        app(PlaylistScheduler::class)->run($plex);
+        app(PlaylistScheduler::class)->run($plex);
+        $this->assertDatabaseHas('scheduled_playlists', ['plex_id' => '90']);
+        $this->assertDatabaseHas('scheduled_playlists', ['plex_id' => '91']);
+        $this->assertDatabaseHas('playlist_schedules', ['id' => 1, 'pending' => true]);
+    }
+
+    public function test_running_operation_cannot_be_resumed_or_reconfigured(): void
+    {
+        $this->authenticate();
+        $this->postJson('/playlist-schedule', $this->settings())->assertOk();
+        DB::table('playlist_schedules')->where('id', 1)->update(['pending' => true]);
+        app(PlaylistScheduler::class)->withLock(function () {
+            $this->postJson('/playlist-schedule/resume', ['confirmed' => true])->assertStatus(409);
+            $this->postJson('/playlist-schedule', $this->settings())->assertStatus(409);
+        });
+        $this->assertDatabaseHas('playlist_schedules', ['id' => 1, 'pending' => true]);
+    }
+
+    public function test_tracking_can_only_be_forgotten_after_confirmation_while_paused(): void
+    {
+        $this->authenticate();
+        $this->postJson('/playlist-schedule', $this->settings())->assertOk();
+        $id = DB::table('scheduled_playlists')->insertGetId([
+            'plex_id' => '90', 'guid' => 'guid', 'title' => 'Old', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->postJson("/playlist-schedule/$id/forget", ['confirmed' => true])->assertStatus(409);
+        DB::table('playlist_schedules')->where('id', 1)->update(['pending' => true]);
+        $this->postJson("/playlist-schedule/$id/forget", [])->assertUnprocessable();
+        $this->postJson("/playlist-schedule/$id/forget", ['confirmed' => true])->assertOk();
+        $this->assertDatabaseMissing('scheduled_playlists', ['id' => $id]);
+    }
+}
