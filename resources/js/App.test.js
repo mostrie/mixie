@@ -28,6 +28,11 @@ function render(overrides = {}, suggestionFetch = vi.fn().mockResolvedValue(resp
     app = mount(App, { target: document.body, props: { data } });
 }
 
+async function openRename() {
+    document.querySelector('[aria-label="Edit playlist name"]').click();
+    await tick();
+}
+
 beforeEach(() => {
     document.head.innerHTML = '<meta name="csrf-token" content="test-csrf">';
     document.body.innerHTML = '';
@@ -136,6 +141,27 @@ describe('Svelte playlist interface', () => {
         expect(window.location.pathname).toBe('/');
     });
 
+    it('scrolls the track list when dragging near its edge', async () => {
+        let frame;
+        vi.stubGlobal('requestAnimationFrame', callback => { frame = callback; return 1; });
+        vi.stubGlobal('cancelAnimationFrame', () => {});
+        render();
+        await tick();
+
+        const list = document.querySelector('.track-list');
+        list.getBoundingClientRect = () => ({ left: 0, right: 400, top: 100, bottom: 300 });
+        Object.defineProperties(list, { clientHeight: { value: 200 }, scrollHeight: { value: 800 } });
+        Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => document.querySelector('.playlist-track[data-id="102"]') });
+        const pointer = type => Object.assign(new MouseEvent(type, { bubbles: true, clientX: 100, clientY: 290 }), {
+            pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        });
+        document.querySelector('[data-id="101"].drag-handle').dispatchEvent(pointer('pointerdown'));
+        frame();
+        expect(list.scrollTop).toBe(12);
+        document.dispatchEvent(pointer('pointercancel'));
+        delete document.elementFromPoint;
+    });
+
     it('keeps smart playlist tracks read-only', async () => {
         const suggestions = vi.fn();
         render({ selectedPlaylist: { ...playlist, smart: '1' } }, suggestions);
@@ -168,6 +194,9 @@ describe('Svelte playlist interface', () => {
         expect(suggestions).not.toHaveBeenCalled();
         [...document.querySelectorAll('button')].find(button => button.textContent === 'Generate suggestions').click();
         await vi.waitFor(() => expect(document.querySelector('[aria-label="Add Suggested"]')).not.toBeNull());
+        const suggestionList = document.querySelector('.suggestion-list[role="region"]');
+        expect(suggestionList.getAttribute('tabindex')).toBe('0');
+        expect(suggestionList.querySelector('[aria-label="Add Suggested"]')).not.toBeNull();
         expect(new URL(suggestions.mock.calls[0][0], 'http://localhost').searchParams.get('revision')).toBe('old-revision');
         document.querySelector('[aria-label="Add Suggested"]').click();
         await vi.waitFor(() => expect(document.querySelectorAll('.playlist-track[data-id]')).toHaveLength(3));
@@ -243,6 +272,7 @@ describe('Svelte playlist interface', () => {
         render();
         await tick();
 
+        await openRename();
         document.querySelector('#new-title').form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         await tick();
         const toast = document.querySelector('.toast');
@@ -265,12 +295,13 @@ describe('Svelte playlist interface', () => {
         render();
         await tick();
 
+        await openRename();
         document.querySelector('#new-title').form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         const toast = document.querySelector('.toast');
         await vi.waitFor(() => expect(toast.querySelector('[role="alert"]').textContent).toContain('Network interrupted'));
         expect(toast.hidden).toBe(false);
         [...toast.querySelectorAll('button')].find(button => button.textContent === 'Reload playlist').click();
-        await vi.waitFor(() => expect(document.querySelector('#new-title').disabled).toBe(false));
+        await vi.waitFor(() => expect(document.querySelector('[aria-label="Edit playlist name"]').disabled).toBe(false));
         expect(toast.hidden).toBe(true);
     });
 
@@ -280,7 +311,8 @@ describe('Svelte playlist interface', () => {
         render();
         await tick();
 
-        const button = [...document.querySelectorAll('button')].find(item => item.textContent === 'Delete playlist');
+        const button = document.querySelector('[aria-label="Delete playlist"]');
+        expect(button.closest('.editor-heading')).not.toBeNull();
         button.click();
         await tick();
         expect(button.textContent).toBe('Confirm delete');
@@ -302,15 +334,40 @@ describe('Svelte playlist interface', () => {
         await tick();
 
         document.querySelector('.playlist-link').click();
-        await vi.waitFor(() => expect(document.querySelector('#new-title')).not.toBeNull());
+        await vi.waitFor(() => expect(document.querySelector('[aria-label="Edit playlist name"]')).not.toBeNull());
+        expect(document.querySelector('.editor-title h2').textContent).toBe('My Mix');
+        expect(document.querySelector('#new-title')).toBeNull();
+        await openRename();
         const input = document.querySelector('#new-title');
+        expect(document.activeElement).toBe(input);
         input.value = 'Renamed';
         input.dispatchEvent(new Event('input', { bubbles: true }));
         document.querySelector('#new-title').form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         await vi.waitFor(() => expect(document.body.textContent).toContain('Playlist renamed in Plex.'));
         expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ guid: 'guid', title: 'My Mix', new_title: 'Renamed' });
         expect(document.querySelector('.playlist-link').textContent).toBe('Renamed');
+        await vi.waitFor(() => expect(document.querySelector('#new-title')).toBeNull());
+        expect(document.querySelector('.editor-title h2').textContent).toBe('Renamed');
+        await vi.waitFor(() => expect(document.activeElement).toBe(document.querySelector('[aria-label="Edit playlist name"]')));
         expect(window.location.pathname).toBe('/');
+    });
+
+    it('discards an unsaved playlist name when editing is cancelled', async () => {
+        const fetch = vi.fn();
+        vi.stubGlobal('fetch', fetch);
+        render();
+        await tick();
+        await openRename();
+        const input = document.querySelector('#new-title');
+        input.value = 'Unsaved';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        [...input.form.querySelectorAll('button')].find(button => button.textContent === 'Cancel').click();
+        await tick();
+        expect(document.querySelector('.editor-title h2').textContent).toBe('My Mix');
+        await vi.waitFor(() => expect(document.activeElement).toBe(document.querySelector('[aria-label="Edit playlist name"]')));
+        await openRename();
+        expect(document.querySelector('#new-title').value).toBe('My Mix');
+        expect(fetch).not.toHaveBeenCalled();
     });
 
     it('clears a pending delete confirmation when the playlist is renamed', async () => {
@@ -321,12 +378,13 @@ describe('Svelte playlist interface', () => {
         render();
         await tick();
 
-        const deleteButton = [...document.querySelectorAll('button')].find(item => item.textContent === 'Delete playlist');
+        const deleteButton = document.querySelector('[aria-label="Delete playlist"]');
         deleteButton.click();
         await tick();
+        await openRename();
         document.querySelector('#new-title').form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         await vi.waitFor(() => expect(document.body.textContent).toContain('Playlist renamed in Plex.'));
-        expect(deleteButton.textContent).toBe('Delete playlist');
+        expect(deleteButton.getAttribute('aria-label')).toBe('Delete playlist');
         deleteButton.click();
         await tick();
         expect(deleteButton.textContent).toBe('Confirm delete');

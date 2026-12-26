@@ -32,7 +32,7 @@ input, select, button { font: inherit; border-radius: 8px; padding: 9px 11px; }
 input, select { background: #101117; color: #fff; border: 1px solid #454754; width: 100%; }
 button { border: 0; background: #e5a944; color: #19130a; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: .5; cursor: not-allowed; }
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, [role="tabpanel"]:focus-visible { outline: 2px solid #f1b85d; outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, [role="tabpanel"]:focus-visible, .track-list:focus-visible, .suggestion-list:focus-visible { outline: 2px solid #f1b85d; outline-offset: 2px; }
 .secondary { background: #343643; color: #fff; }
 .danger { background: #7e3434; color: #fff; }
 label.field { display: block; font-size: .9rem; margin: 14px 0 6px; }
@@ -53,6 +53,24 @@ label.field { display: block; font-size: .9rem; margin: 14px 0 6px; }
 .playlist-track.drop-before { border-top: 3px solid #f1b85d; }
 .playlist-track.drop-after { border-bottom: 3px solid #f1b85d; }
 .playlist-track.dragging { opacity: .6; }
+.editor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.editor-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; min-height: 40px; }
+.editor-title h2 { overflow-wrap: anywhere; min-width: 0; }
+.editor-title p { margin: 0; font-size: .85rem; }
+.edit-title { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 36px; height: 36px; padding: 8px; }
+.edit-title svg { width: 18px; height: 18px; }
+.editor-heading .editor-actions { justify-content: flex-end; }
+.delete-playlist { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }
+.delete-playlist svg { width: 18px; height: 18px; }
+.suggestions-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 20px; }
+.suggestions-heading h3, .suggestions-heading p { margin: 0; }
+.suggestions-heading p { flex: 1 1 260px; font-size: .85rem; }
+.suggestions-heading button { display: inline-flex; align-items: center; gap: 7px; }
+.suggestions-heading svg { width: 17px; height: 17px; flex: 0 0 auto; }
+.tracks-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; margin: 20px 0 12px; }
+.tracks-heading h3, .tracks-heading p { margin: 0; }
+.tracks-heading p { font-size: .85rem; }
+.track-list, .suggestion-list { max-height: min(420px, 50vh); overflow-y: auto; }
 .drag-handle { cursor: grab; touch-action: none; user-select: none; padding: 10px; color: #f1b85d; background: #343643; }
 .drag-handle:active { cursor: grabbing; }
 .editor-actions, .search { display: flex; flex-wrap: wrap; gap: 8px; }
