@@ -28,6 +28,7 @@ window.mixieBootstrap = @js([
         'library' => old('library'),
         'rating' => old('rating'),
         'limit' => old('limit'),
+        'max_genres' => old('max_genres'),
         'sonic_distance' => old('sonic_distance'),
         'seeds' => old('seeds', []),
         'seed_labels' => old('seed_labels', []),

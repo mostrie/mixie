@@ -220,7 +220,7 @@ class PlexPlaylistTest extends TestCase
             ]]]]),
         ]);
 
-        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 4, 'sonic_distance' => '0.35'])
+        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 4, 'max_genres' => 4, 'sonic_distance' => '0.35'])
             ->assertRedirect('/?playlist=91')
             ->assertSessionHas('success', fn ($message) => str_contains($message, '4 tracks were submitted.')
                 && str_contains($message, 'Selected genres:') && str_contains($message, 'Rock') && str_contains($message, 'Funk'));
@@ -294,11 +294,94 @@ class PlexPlaylistTest extends TestCase
             ]]]]),
         ]);
 
-        $this->post('/playlists', ['form_context' => 'automatic', 'library' => '1', 'limit' => 1])
+        $this->post('/playlists', ['form_context' => 'automatic', 'library' => '1', 'limit' => 1, 'max_genres' => 4])
             ->assertRedirect('/?playlist=91')
             ->assertSessionHas('success', fn ($message) => str_contains($message, 'Tuesday Morning [Rock/Jazz]'));
         Http::assertSent(fn (Request $request) => ($request['track.genre'] ?? null) === '10,11,12,13');
         $this->assertDatabaseCount('automatic_playlist_genres', 4);
+    }
+
+    public function test_automatic_playlist_respects_genre_limits_from_one_to_ten(): void
+    {
+        $genres = array_map(fn ($number) => 'Genre '.$number, range(1, 10));
+        $this->fakePlex([
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => array_map(
+                fn ($index, $name) => ['key' => (string) ($index + 10), 'title' => $name], array_keys($genres), $genres
+            )]]),
+            '*/library/sections/1/all*' => Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => array_map(fn ($name) => ['tag' => $name], $genres),
+            ]]]]),
+        ]);
+        $plex = app(Plex::class);
+        $this->assertCount(3, $plex->sampleAutomaticPlaylist('1')['genres']);
+        foreach ([1, 2, 7, 10] as $limit) {
+            $selection = $plex->sampleAutomaticPlaylist('1', [], $limit);
+            $this->assertCount($limit, $selection['genres']);
+            $this->assertCount(min(2, $limit), $selection['title_genres']);
+        }
+    }
+
+    public function test_automatic_playlist_can_create_with_one_available_genre(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 29)->setTime(8, 30));
+        $this->fakePlex([
+            '*/library/sections/1/all*' => fn (Request $request) => isset($request['sort'])
+                ? Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '60']]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1, 'Genre' => [['tag' => 'Rock']],
+            ]]]]),
+        ]);
+
+        $this->post('/playlists', ['form_context' => 'automatic', 'library' => '1', 'limit' => 1, 'max_genres' => 10])
+            ->assertRedirect('/?playlist=91')
+            ->assertSessionHas('success', fn ($message) => str_contains($message, 'Tuesday Morning [Rock]'));
+        Http::assertSent(fn (Request $request) => ($request['track.genre'] ?? null) === '10');
+        $this->assertDatabaseCount('automatic_playlist_genres', 1);
+    }
+
+    public function test_automatic_playlist_form_applies_a_one_genre_limit(): void
+    {
+        $genres = ['Rock', 'Jazz', 'Blues', 'Funk'];
+        $this->fakePlex([
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => array_map(
+                fn ($index, $name) => ['key' => (string) ($index + 10), 'title' => $name], array_keys($genres), $genres
+            )]]),
+            '*/library/sections/1/all*' => fn (Request $request) => isset($request['sort'])
+                ? Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '60']]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => array_map(fn ($name) => ['tag' => $name], $genres),
+            ]]]]),
+        ]);
+
+        $this->post('/playlists', ['form_context' => 'automatic', 'library' => '1', 'limit' => 1, 'max_genres' => 1])
+            ->assertRedirect('/?playlist=91')->assertSessionHas('success');
+        $this->assertDatabaseCount('automatic_playlist_genres', 1);
+        Http::assertSent(fn (Request $request) => isset($request['track.genre'])
+            && count(explode(',', $request['track.genre'])) === 1);
+    }
+
+    public function test_automatic_playlist_rejects_invalid_max_genres_before_contacting_plex(): void
+    {
+        $this->fakePlex();
+        foreach ([0, 11, '2.5'] as $limit) {
+            $this->post('/playlists', ['form_context' => 'automatic', 'library' => '1', 'limit' => 1, 'max_genres' => $limit])
+                ->assertSessionHasErrors('max_genres');
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_genre_history_avoids_the_last_three_distinct_genres(): void
+    {
+        $history = app(AutomaticPlaylistHistory::class);
+        $history->record('Earlier', ['Rock', 'Jazz', 'Blues']);
+        $history->record('Recent', ['jAzZ']);
+
+        $this->assertSame(['jAzZ', 'Blues', 'Rock'], $history->recentGenres());
     }
 
     public function test_automatic_playlist_prefers_genres_not_used_by_the_last_creation(): void
@@ -442,7 +525,7 @@ class PlexPlaylistTest extends TestCase
                 'Genre' => array_map(fn ($name) => ['tag' => $name], $genres),
             ]]]]),
         ]);
-        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 1])
+        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 1, 'max_genres' => 4])
             ->assertSessionHas('success', fn ($message) => str_contains($message, '1 track was submitted.'));
         Http::assertSent(fn (Request $request) => isset($request['track.genre'])
             && count(explode(',', $request['track.genre'])) === 4);
@@ -487,11 +570,11 @@ class PlexPlaylistTest extends TestCase
         Http::assertSent(fn (Request $request) => ($request['track.genre'] ?? null) === '10,11,12');
     }
 
-    public function test_automatic_playlist_fails_without_three_recent_genres(): void
+    public function test_automatic_playlist_fails_without_any_recent_genres(): void
     {
         $this->fakePlex([
             '*/library/sections/1/all*' => Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]]),
-            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [['type' => 'track', 'librarySectionID' => 1, 'Genre' => [['tag' => 'Rock']]]]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [['type' => 'track', 'librarySectionID' => 1]]]]),
         ]);
         $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 1])
             ->assertSessionHasErrors('plex')->assertSessionMissing('success');
@@ -534,7 +617,7 @@ class PlexPlaylistTest extends TestCase
                 'Genre' => [['tag' => 'Rock'], ['tag' => 'Jazz'], ['tag' => 'Blues']],
             ]]]]),
         ]);
-        $data = ['form_context' => 'automatic', 'library' => '1', 'limit' => 1];
+        $data = ['form_context' => 'automatic', 'library' => '1', 'limit' => 1, 'max_genres' => 4];
         $this->post('/playlists', $data)
             ->assertSessionHasErrors('title')->assertSessionHas('overwrite_candidate')
             ->assertSessionHasInput('title', $playlist['title']);
@@ -566,6 +649,33 @@ class PlexPlaylistTest extends TestCase
             'automatic_key' => str_repeat('a', 32), 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid',
         ])->assertSessionHasErrors('plex')->assertSessionMissing('success');
         Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
+    }
+
+    public function test_automatic_playlist_confirmation_rejects_a_changed_genre_limit(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 26)->setTime(15, 0));
+        $title = app(Plex::class)->automaticPlaylistTitle(['Blues', 'Jazz']);
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => $title, 'playlistType' => 'audio'];
+        $this->fakePlex([
+            '*/playlists?*' => Http::response(['MediaContainer' => ['Metadata' => [$playlist]]]),
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => [
+                ['key' => '10', 'title' => 'Rock'], ['key' => '11', 'title' => 'Jazz'], ['key' => '12', 'title' => 'Blues'],
+            ]]]),
+            '*/library/sections/1/all*' => Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => [['tag' => 'Rock'], ['tag' => 'Jazz'], ['tag' => 'Blues']],
+            ]]]]),
+        ]);
+        $data = ['form_context' => 'automatic', 'library' => '1', 'limit' => 1, 'max_genres' => 3];
+        $this->post('/playlists', $data)->assertSessionHasErrors('title');
+        $key = session('overwrite_candidate.automatic_key');
+        $this->get('/')->assertOk();
+        $this->post('/playlists', array_replace($data, [
+            'max_genres' => 2, 'title' => $title, 'automatic_key' => $key, 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid',
+        ]))->assertSessionHasErrors(['plex' => 'The automatic playlist selection expired, or the library or maximum genres changed. Submit again to select new genres.']);
+        Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
+        $this->assertDatabaseCount('automatic_playlist_genres', 0);
     }
 
     public function test_automatic_playlist_can_use_an_edited_name_after_a_duplicate(): void

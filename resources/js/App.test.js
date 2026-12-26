@@ -67,12 +67,26 @@ describe('Svelte playlist interface', () => {
         render();
         document.querySelector('#schedule-tab').click();
         await vi.waitFor(() => expect(document.querySelector('#schedule-library')).not.toBeNull());
+        const maxGenres = document.querySelector('#schedule-max-genres');
+        expect(maxGenres.value).toBe('3');
+        maxGenres.value = '7';
+        maxGenres.dispatchEvent(new Event('input', { bubbles: true }));
+        await tick();
         const runHours = document.querySelectorAll('.schedule-hours')[0].querySelectorAll('input');
         runHours[15].click();
         document.querySelector('#schedule-panel form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         await vi.waitFor(() => expect(fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(true));
         const body = JSON.parse(fetch.mock.calls.find(([, options]) => options?.method === 'POST')[1].body);
-        expect(body).toMatchObject({ library: '1', hours: [15], track_limit: 50, max_playlists: 10 });
+        expect(body).toMatchObject({ library: '1', hours: [15], track_limit: 50, max_genres: 7, max_playlists: 10 });
+    });
+
+    it('restores a saved schedule genre limit', async () => {
+        const fetch = vi.fn(target => Promise.resolve(response(String(target).includes('automatic-playlist-genres')
+            ? [] : { schedule: { library: '1', max_genres: 8, hours: [15] }, tracked: [], timezone: 'UTC' })));
+        vi.stubGlobal('fetch', fetch);
+        render();
+        document.querySelector('#schedule-tab').click();
+        await vi.waitFor(() => expect(document.querySelector('#schedule-max-genres')?.value).toBe('8'));
     });
 
     it('shows shared recent genre history in automatic and schedule sections', async () => {
@@ -107,7 +121,7 @@ describe('Svelte playlist interface', () => {
 
     it('restores the automatic creation form and its overwrite confirmation after an error', async () => {
         render({
-            old: { form_context: 'automatic', title: 'Recent mix', library: '1', limit: 25, sonic_distance: '0.35' },
+            old: { form_context: 'automatic', title: 'Recent mix', library: '1', limit: 25, max_genres: 7, sonic_distance: '0.35' },
             overwriteCandidate: { ratingKey: '90', guid: 'guid', title: 'Recent mix', automatic_key: 'confirmation-key' },
         });
         await tick();
@@ -115,6 +129,7 @@ describe('Svelte playlist interface', () => {
         expect(document.querySelector('#automatic-panel').hidden).toBe(false);
         expect(document.querySelector('#automatic-title').value).toBe('Recent mix');
         expect(document.querySelector('#automatic-limit').value).toBe('25');
+        expect(document.querySelector('#automatic-max-genres').value).toBe('7');
         expect(document.querySelector('#automatic-distance').value).toBe('0.35');
         expect(document.querySelector('#automatic-panel [name="overwrite_id"]').value).toBe('90');
         expect(document.querySelector('#automatic-panel [name="automatic_key"]').value).toBe('confirmation-key');

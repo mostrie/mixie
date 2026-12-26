@@ -32,6 +32,7 @@ class PlaylistScheduleController extends Controller
             'enabled' => ['required', 'boolean'],
             'library' => ['required', 'string', 'regex:/^[0-9]+$/'],
             'track_limit' => ['required', 'integer', 'min:1', 'max:500'],
+            'max_genres' => ['sometimes', 'required', 'integer', 'min:1', 'max:10'],
             'sonic_distance' => ['required', Rule::in(['0.25', '0.35', '0.5', '1.0'])],
             'hours' => ['required', 'array', 'min:1', 'max:24'],
             'hours.*' => ['required', 'integer', 'between:0,23', 'distinct'],
@@ -47,6 +48,7 @@ class PlaylistScheduleController extends Controller
                 DB::table('playlist_schedules')->updateOrInsert(['id' => 1], [
                     'enabled' => $data['enabled'], 'library' => $data['library'],
                     'track_limit' => $data['track_limit'], 'sonic_distance' => $data['sonic_distance'],
+                    'max_genres' => $data['max_genres'] ?? $current?->max_genres ?? 3,
                     'hours' => json_encode(array_map('intval', $data['hours']), JSON_THROW_ON_ERROR),
                     'max_playlists' => $data['max_playlists'], 'status' => 'Schedule saved.', 'updated_at' => now(),
                     'created_at' => $current?->created_at ?? now(),

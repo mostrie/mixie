@@ -5,7 +5,7 @@
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
     const hoursOfDay = Array.from({ length: 24 }, (_, hour) => hour);
     let schedule = $state(null), tracked = $state([]), timezone = $state(''), loading = $state(true);
-    let enabled = $state(false), library = $state(''), limit = $state(50), distance = $state('0.5');
+    let enabled = $state(false), library = $state(''), limit = $state(50), maxGenres = $state(3), distance = $state('0.5');
     let hours = $state([]), max = $state(10);
     let pending = $state(false), status = $state(''), error = $state(''), busy = $state(false);
     let confirmed = $state(false), forgetConfirmed = $state({});
@@ -17,6 +17,7 @@
         enabled = schedule?.enabled ?? false;
         library = String(schedule?.library ?? data.libraries[0]?.key ?? '');
         limit = schedule?.track_limit ?? 50;
+        maxGenres = schedule?.max_genres ?? 3;
         distance = schedule?.sonic_distance ?? '0.5';
         hours = schedule?.hours ?? [];
         max = schedule?.max_playlists ?? 10;
@@ -68,7 +69,7 @@
         </div>
     {/if}
     <p>Times use {timezone}. Selected hours run once daily; all other hours are excluded. Only tracked scheduled playlists are replaced, oldest first.</p>
-    <form onsubmit={event => { event.preventDefault(); submit(data.routes.schedule, { enabled, library, track_limit: Number(limit), sonic_distance: distance, hours, max_playlists: Number(max) }); }}>
+    <form onsubmit={event => { event.preventDefault(); submit(data.routes.schedule, { enabled, library, track_limit: Number(limit), max_genres: Number(maxGenres), sonic_distance: distance, hours, max_playlists: Number(max) }); }}>
         <fieldset disabled={busy || pending}>
             <label class="choice"><input type="checkbox" bind:checked={enabled}> Enable schedule</label>
             <label class="field" for="schedule-library">Music library</label>
@@ -78,6 +79,9 @@
             </select>
             <label class="field" for="schedule-limit">Maximum tracks</label>
             <input id="schedule-limit" type="number" min="1" max="500" required bind:value={limit}>
+            <label class="field" for="schedule-max-genres">Maximum matching genres</label>
+            <input id="schedule-max-genres" type="number" min="1" max="10" required bind:value={maxGenres}>
+            <p>Sonic matches may have other genre tags.</p>
             <label class="field" for="schedule-distance">Maximum sonic distance</label>
             <select id="schedule-distance" bind:value={distance}>
                 <option value="0.25">0.25 - closest</option><option value="0.35">0.35 - close</option>

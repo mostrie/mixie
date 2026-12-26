@@ -7,6 +7,7 @@
     let title = $state(old.title ?? '');
     let library = $state(String(old.library ?? initial.libraries[0]?.key ?? ''));
     let limit = $state(old.limit ?? 50);
+    let maxGenres = $state(old.max_genres ?? 3);
     let distance = $state(old.sonic_distance ?? '0.5');
     let submitting = $state(false), creationMessage = $state(''), statusElement = $state();
 
@@ -32,7 +33,7 @@
 
 <h2>Automatic playlist</h2>
 {#if data.libraries.length}
-    <p>Sample recently played tracks and select three or four genres to find genre and sonic matches. The playlist name is generated from the selected genres. The playlist is created on demand and does not update automatically.</p>
+    <p>Sample recently played tracks and select genres to find genre and sonic matches. Sonic matches may have other genre tags. The playlist name is generated from the selected genres. The playlist is created on demand and does not update automatically.</p>
     <form method="post" action={data.routes.store} onsubmit={create} inert={submitting}>
         <input type="hidden" name="_token" value={csrf}>
         <input type="hidden" name="form_context" value="automatic">
@@ -47,6 +48,8 @@
         </select>
         <label class="field" for="automatic-limit">Maximum tracks</label>
         <input id="automatic-limit" name="limit" type="number" min="1" max="500" required bind:value={limit}>
+        <label class="field" for="automatic-max-genres">Maximum matching genres</label>
+        <input id="automatic-max-genres" name="max_genres" type="number" min="1" max="10" required bind:value={maxGenres}>
         <label class="field" for="automatic-distance">Maximum sonic distance</label>
         <select id="automatic-distance" name="sonic_distance" bind:value={distance}>
             <option value="0.25">0.25 - closest</option><option value="0.35">0.35 - close</option>

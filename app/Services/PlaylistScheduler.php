@@ -59,7 +59,7 @@ class PlaylistScheduler
 
         try {
             $history = app(AutomaticPlaylistHistory::class);
-            $selection = $plex->sampleAutomaticPlaylist($schedule->library, $history->recentGenres());
+            $selection = $plex->sampleAutomaticPlaylist($schedule->library, $history->recentGenres(), (int) $schedule->max_genres);
             $title = $plex->automaticPlaylistTitle($selection['title_genres'], $now);
 
             $plex->createPlaylist(

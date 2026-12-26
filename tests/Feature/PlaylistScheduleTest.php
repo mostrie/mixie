@@ -27,7 +27,7 @@ class PlaylistScheduleTest extends TestCase
     {
         return array_replace([
             'enabled' => true, 'library' => '1', 'track_limit' => 23, 'sonic_distance' => '0.35',
-            'hours' => [15], 'max_playlists' => 1,
+            'hours' => [15], 'max_playlists' => 1, 'max_genres' => 6,
         ], $overrides);
     }
 
@@ -42,10 +42,17 @@ class PlaylistScheduleTest extends TestCase
         $this->post('/playlist-schedule', [])->assertRedirect(route('login'));
         $this->post('/playlist-schedule/resume', [])->assertRedirect(route('login'));
         $this->authenticate();
-        $this->postJson('/playlist-schedule', $this->settings(['hours' => [24], 'track_limit' => 501]))
-            ->assertUnprocessable()->assertJsonValidationErrors(['hours.0', 'track_limit']);
-        $this->postJson('/playlist-schedule', $this->settings())->assertOk()->assertJsonPath('schedule.hours.0', 15);
-        $this->getJson('/playlist-schedule')->assertOk()->assertJsonPath('timezone', 'UTC');
+        $this->postJson('/playlist-schedule', $this->settings(['hours' => [24], 'track_limit' => 501, 'max_genres' => 11]))
+            ->assertUnprocessable()->assertJsonValidationErrors(['hours.0', 'track_limit', 'max_genres']);
+        $this->postJson('/playlist-schedule', $this->settings(['max_genres' => 0]))
+            ->assertUnprocessable()->assertJsonValidationErrors(['max_genres']);
+        $settings = $this->settings();
+        unset($settings['max_genres']);
+        $this->postJson('/playlist-schedule', $settings)->assertOk()->assertJsonPath('schedule.max_genres', 3);
+        $this->postJson('/playlist-schedule', $this->settings())->assertOk()
+            ->assertJsonPath('schedule.hours.0', 15)->assertJsonPath('schedule.max_genres', 6);
+        $this->postJson('/playlist-schedule', $settings)->assertOk()->assertJsonPath('schedule.max_genres', 6);
+        $this->getJson('/playlist-schedule')->assertOk()->assertJsonPath('timezone', 'UTC')->assertJsonPath('schedule.max_genres', 6);
     }
 
     public function test_schedule_runs_once_and_replaces_only_the_tracked_oldest_after_creation(): void
@@ -57,7 +64,7 @@ class PlaylistScheduleTest extends TestCase
         ]);
         app(AutomaticPlaylistHistory::class)->record('Manual playlist', ['Soul', 'Funk', 'Blues']);
         $plex = Mockery::mock(Plex::class);
-        $plex->shouldReceive('sampleAutomaticPlaylist')->once()->with('1', ['Blues', 'Funk', 'Soul'])->ordered()
+        $plex->shouldReceive('sampleAutomaticPlaylist')->once()->with('1', ['Blues', 'Funk', 'Soul'], 6)->ordered()
             ->andReturn(['seeds' => ['42'], 'genres' => ['Rock', 'Jazz', 'Pop'], 'title_genres' => ['Rock', 'Jazz']]);
         $plex->shouldReceive('automaticPlaylistTitle')->once()->withArgs(
             fn ($genres, $createdAt) => $genres === ['Rock', 'Jazz'] && $createdAt->format('Y-m-d H:i') === '2026-12-26 15:00'

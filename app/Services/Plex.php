@@ -461,8 +461,11 @@ class Plex
         return array_values($suggestions);
     }
 
-    public function sampleAutomaticPlaylist(string $library, array $avoidGenres = []): array
+    public function sampleAutomaticPlaylist(string $library, array $avoidGenres = [], int $maxGenres = 3): array
     {
+        if ($maxGenres < 1 || $maxGenres > 10) {
+            throw new DomainException('Maximum genres must be between 1 and 10.');
+        }
         if (! in_array($library, array_map('strval', array_column($this->libraries(), 'key')), true)) {
             throw new DomainException('The selected music library is no longer available.');
         }
@@ -520,8 +523,8 @@ class Plex
                 }
             }
         }
-        if (count($genres) < 3) {
-            throw new DomainException('The sampled recently played tracks have fewer than three available genres. Play more tagged music in this library and try again.');
+        if ($genres === []) {
+            throw new DomainException('The sampled recently played tracks have no available genres. Play tagged music in this library and try again.');
         }
 
         $avoid = array_fill_keys(array_map('mb_strtolower', $avoidGenres), true);
@@ -529,9 +532,10 @@ class Plex
         $recent = array_values(array_filter(array_keys($genres), fn ($genre) => isset($avoid[$genre])));
         shuffle($fresh);
         shuffle($recent);
-        $selected = count($fresh) >= 3
-            ? array_slice($fresh, 0, 4)
-            : array_merge($fresh, array_slice($recent, 0, 3 - count($fresh)));
+        $minimum = min(3, $maxGenres, count($genres));
+        $selected = count($fresh) >= $minimum
+            ? array_slice($fresh, 0, $maxGenres)
+            : array_merge($fresh, array_slice($recent, 0, $minimum - count($fresh)));
         sort($selected);
         $counts = array_map(fn ($ids) => count(array_unique($ids)), $genres);
         $titleGenres = $selected;

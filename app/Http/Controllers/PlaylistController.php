@@ -141,6 +141,7 @@ class PlaylistController extends Controller
             'library' => ['required', 'string', 'regex:/^[0-9]+$/'],
             'rating' => ['nullable', 'integer', 'min:1', 'max:10'],
             'limit' => ['required', 'integer', 'min:1', 'max:500'],
+            'max_genres' => ['sometimes', 'required', 'integer', 'min:1', 'max:10'],
             'seeds' => ['required_unless:form_context,automatic', 'array', 'min:1', 'max:20'],
             'seeds.*' => ['required', 'string', 'regex:/^[0-9]+$/', 'distinct'],
             'seed_labels' => ['nullable', 'array', 'max:20'],
@@ -152,6 +153,7 @@ class PlaylistController extends Controller
         ]);
 
         $automatic = ($data['form_context'] ?? null) === 'automatic';
+        $maxGenres = (int) ($data['max_genres'] ?? 3);
         if (! $automatic && count($data['seeds']) > (int) $data['limit']) {
             return back()->withInput()->withErrors(['limit' => 'Maximum tracks must be at least the number of selected seeds.']);
         }
@@ -161,8 +163,9 @@ class PlaylistController extends Controller
                 if (isset($data['automatic_key'])) {
                     $saved = $request->session()->get('automatic_playlist');
                     if (! is_array($saved) || ($saved['key'] ?? null) !== $data['automatic_key']
-                        || ($saved['library'] ?? null) !== $data['library']) {
-                        throw new DomainException('The automatic playlist selection expired or the library changed. Submit again to select new genres.');
+                        || ($saved['library'] ?? null) !== $data['library']
+                        || ($saved['max_genres'] ?? null) !== $maxGenres) {
+                        throw new DomainException('The automatic playlist selection expired, or the library or maximum genres changed. Submit again to select new genres.');
                     }
                     $selection = $saved['selection'];
                     $title = $data['title'];
@@ -170,7 +173,7 @@ class PlaylistController extends Controller
                     if (isset($data['overwrite_id'])) {
                         throw new DomainException('The automatic playlist selection expired. Submit again to select new genres.');
                     }
-                    $selection = $plex->sampleAutomaticPlaylist($data['library'], $history->recentGenres());
+                    $selection = $plex->sampleAutomaticPlaylist($data['library'], $history->recentGenres(), $maxGenres);
                     $title = $plex->automaticPlaylistTitle($selection['title_genres']);
                 }
             } else {
@@ -189,7 +192,8 @@ class PlaylistController extends Controller
                 if ($automatic) {
                     $candidate['automatic_key'] = Str::random(32);
                     $request->session()->flash('automatic_playlist', [
-                        'key' => $candidate['automatic_key'], 'library' => $data['library'], 'selection' => $selection,
+                        'key' => $candidate['automatic_key'], 'library' => $data['library'],
+                        'max_genres' => $maxGenres, 'selection' => $selection,
                     ]);
                     $request->merge(['title' => $title]);
                 }

@@ -14,8 +14,18 @@ class AutomaticPlaylistHistory
 
     public function recentGenres(): array
     {
-        return DB::table('automatic_playlist_genres')->orderByDesc('id')->limit(3)
-            ->pluck('genre')->all();
+        $genres = [];
+        foreach (DB::table('automatic_playlist_genres')->orderByDesc('id')->select('genre')->cursor() as $row) {
+            $key = mb_strtolower($row->genre);
+            if (! isset($genres[$key])) {
+                $genres[$key] = $row->genre;
+            }
+            if (count($genres) === 3) {
+                break;
+            }
+        }
+
+        return array_values($genres);
     }
 
     public function record(string $title, array $genres): void
