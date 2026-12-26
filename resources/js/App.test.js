@@ -42,6 +42,33 @@ afterEach(async () => {
 });
 
 describe('Svelte playlist interface', () => {
+    it('opens the compact navigation and closes it after selecting a section or pressing Escape', async () => {
+        render();
+        await tick();
+
+        const toggle = document.querySelector('.menu-toggle');
+        const navigation = document.querySelector('#navigation');
+        toggle.click();
+        await tick();
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(navigation.classList.contains('open')).toBe(true);
+
+        document.querySelector('#create-tab').click();
+        await tick();
+        expect(document.querySelector('#create-tab').getAttribute('aria-selected')).toBe('true');
+        expect(document.querySelector('#create-panel').hidden).toBe(false);
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(toggle);
+
+        toggle.click();
+        await tick();
+        document.querySelector('#create-tab').focus();
+        document.querySelector('#create-tab').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await tick();
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(toggle);
+    });
+
     it('dismisses the account menu on outside interaction or Escape', async () => {
         render();
         await tick();

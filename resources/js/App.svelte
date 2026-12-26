@@ -10,17 +10,35 @@
     let active = $state(initial.old.form_context === 'create' || initial.old.seeds?.length ? 'create' : (initial.selectedPlaylist || initial.playlistError ? 'edit' : 'search'));
     let search = $state(''), busy = $state(false), loading = $state(false), locked = $state(false);
     let message = $state(initial.success ?? ''), error = $state(initial.playlistError ?? ''), selectRequest = 0;
-    let userMenu;
+    let userMenu, navigation, menuToggle;
+    let menuOpen = $state(false);
     let filtered = $derived(playlists.filter(playlist => (playlist.title ?? 'Untitled').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
+
+    function closeNavigation() {
+        menuOpen = false;
+        if (userMenu) userMenu.open = false;
+    }
 
     function dismissUserMenu(event) {
         if (userMenu?.open && !userMenu.contains(event.target)) userMenu.open = false;
+        if (menuOpen && !navigation?.contains(event.target) && !menuToggle?.contains(event.target)) closeNavigation();
     }
 
     function userMenuKey(event) {
         if (event.key === 'Escape' && userMenu?.open && userMenu.contains(event.target)) {
             userMenu.open = false;
             userMenu.querySelector('summary').focus();
+        } else if (event.key === 'Escape' && menuOpen && (navigation?.contains(event.target) || menuToggle?.contains(event.target))) {
+            closeNavigation();
+            menuToggle?.focus();
+        }
+    }
+
+    function selectTab(id) {
+        active = id;
+        if (menuOpen) {
+            closeNavigation();
+            menuToggle?.focus();
         }
     }
 
@@ -118,23 +136,44 @@
 
 <main>
     <header class="topbar">
-        <div class="brand">
-            <div class="badge">Your music, your mix</div>
+        <div class="brand" aria-label="Mixie">
+            <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg>
+            </span>
             <h1>Mixie</h1>
-            <p>Build playlists from the music you love.</p>
         </div>
-        <div class="tabs" role="tablist" aria-label="Playlist sections">
-            {#each [{id: 'search', label: 'Search playlists'}, {id: 'edit', label: 'View and edit'}, {id: 'create', label: 'Create playlist'}] as tab, index}
-                <button type="button" class="secondary" role="tab" id={tab.id + '-tab'} aria-controls={tab.id + '-panel'} aria-selected={active === tab.id} tabindex={active === tab.id ? 0 : -1} onclick={() => active = tab.id} onkeydown={event => tabKey(event, index)}>{tab.label}</button>
-            {/each}
+        <button class="menu-toggle" type="button" bind:this={menuToggle} aria-label={menuOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={menuOpen} aria-controls="navigation" onclick={() => menuOpen ? closeNavigation() : menuOpen = true}>
+            {#if menuOpen}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>
+            {:else}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            {/if}
+        </button>
+        <div class="navigation {menuOpen ? 'open' : ''}" id="navigation" bind:this={navigation}>
+            <div class="tabs" role="tablist" aria-label="Playlist sections">
+                {#each [{id: 'search', label: 'Search playlists'}, {id: 'edit', label: 'View and edit'}, {id: 'create', label: 'Create playlist'}] as tab, index}
+                    <button type="button" role="tab" id={tab.id + '-tab'} aria-controls={tab.id + '-panel'} aria-selected={active === tab.id} tabindex={active === tab.id ? 0 : -1} onclick={() => selectTab(tab.id)} onkeydown={event => tabKey(event, index)}>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            {#if tab.id === 'search'}<circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/>
+                            {:else if tab.id === 'edit'}<path d="M4 6h10M4 12h8M4 18h6M16 17l4-4 2 2-4 4-3 1z"/>
+                            {:else}<path d="M12 5v14M5 12h14"/>{/if}
+                        </svg>
+                        {tab.label}
+                    </button>
+                {/each}
+            </div>
+            <details class="user-menu" bind:this={userMenu}>
+                <summary aria-label="User menu">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+                    Account
+                    <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                </summary>
+                <form method="post" action={data.routes.logout}>
+                    <input type="hidden" name="_token" value={csrf}>
+                    <button type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17v3H4V4h6v3M14 8l4 4-4 4M8 12h10"/></svg>Sign out</button>
+                </form>
+            </details>
         </div>
-        <details class="user-menu" bind:this={userMenu}>
-            <summary class="secondary" aria-label="User menu">Account</summary>
-            <form method="post" action={data.routes.logout}>
-                <input type="hidden" name="_token" value={csrf}>
-                <button class="secondary" type="submit">Sign out</button>
-            </form>
-        </details>
     </header>
     {#if data.connectionError}<div class="notice" role="alert">{data.connectionError}</div>{/if}
     {#if data.errors.length}<div class="notice" role="alert"><ul>{#each data.errors as item}<li>{item}</li>{/each}</ul></div>{/if}
