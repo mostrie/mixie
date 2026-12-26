@@ -7,12 +7,17 @@ use DomainException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 class PlaylistController extends Controller
 {
     public function index(Request $request, Plex $plex)
     {
+        if ($request->session()->has('overwrite_candidate.automatic_key')) {
+            $request->session()->keep('automatic_playlist');
+        }
+
         try {
             $libraries = $plex->libraries();
             $playlists = $plex->playlists();
@@ -129,40 +134,76 @@ class PlaylistController extends Controller
     public function store(Request $request, Plex $plex)
     {
         $data = $request->validate([
-            'title' => ['required', 'string', 'max:150'],
+            'form_context' => ['nullable', 'in:create,automatic'],
+            'title' => ['required_unless:form_context,automatic', 'required_with:automatic_key', 'nullable', 'string', 'max:150'],
             'library' => ['required', 'string', 'regex:/^[0-9]+$/'],
             'rating' => ['nullable', 'integer', 'min:1', 'max:10'],
             'limit' => ['required', 'integer', 'min:1', 'max:500'],
-            'seeds' => ['required', 'array', 'min:1', 'max:20'],
+            'seeds' => ['required_unless:form_context,automatic', 'array', 'min:1', 'max:20'],
             'seeds.*' => ['required', 'string', 'regex:/^[0-9]+$/', 'distinct'],
             'seed_labels' => ['nullable', 'array', 'max:20'],
             'seed_labels.*' => ['nullable', 'string', 'max:500'],
             'sonic_distance' => ['nullable', 'in:0.25,0.35,0.5,1.0'],
             'overwrite_id' => ['nullable', 'string', 'regex:/^[0-9]+$/'],
             'overwrite_guid' => ['nullable', 'string', 'max:200'],
+            'automatic_key' => ['nullable', 'string', 'size:32', 'alpha_num'],
         ]);
 
-        if (count($data['seeds']) > (int) $data['limit']) {
+        $automatic = ($data['form_context'] ?? null) === 'automatic';
+        if (! $automatic && count($data['seeds']) > (int) $data['limit']) {
             return back()->withInput()->withErrors(['limit' => 'Maximum tracks must be at least the number of selected seeds.']);
         }
 
         try {
-            $existing = $plex->findPlaylist($data['title']);
+            if ($automatic) {
+                if (isset($data['automatic_key'])) {
+                    $saved = $request->session()->get('automatic_playlist');
+                    if (! is_array($saved) || ($saved['key'] ?? null) !== $data['automatic_key']
+                        || ($saved['library'] ?? null) !== $data['library']) {
+                        throw new DomainException('The automatic playlist selection expired or the library changed. Submit again to select new genres.');
+                    }
+                    $selection = $saved['selection'];
+                    $title = $data['title'];
+                } else {
+                    if (isset($data['overwrite_id'])) {
+                        throw new DomainException('The automatic playlist selection expired. Submit again to select new genres.');
+                    }
+                    $selection = $plex->sampleAutomaticPlaylist($data['library']);
+                    $title = $plex->automaticPlaylistTitle($selection['genres']);
+                }
+            } else {
+                $title = $data['title'];
+            }
+
+            $existing = $plex->findPlaylist($title);
             if ($existing !== null && (! isset($data['overwrite_id'])
                 || $data['overwrite_id'] !== (string) $existing['ratingKey']
                 || ($data['overwrite_guid'] ?? null) !== $existing['guid'])) {
-                return back()->withInput()->with('overwrite_candidate', [
+                $candidate = [
                     'ratingKey' => $existing['ratingKey'],
                     'guid' => $existing['guid'],
                     'title' => $existing['title'],
-                ])
+                ];
+                if ($automatic) {
+                    $candidate['automatic_key'] = Str::random(32);
+                    $request->session()->flash('automatic_playlist', [
+                        'key' => $candidate['automatic_key'], 'library' => $data['library'], 'selection' => $selection,
+                    ]);
+                    $request->merge(['title' => $title]);
+                }
+
+                return back()->withInput()->with('overwrite_candidate', $candidate)
                     ->withErrors(['title' => 'An audio playlist with this name already exists. Confirm replacement below or choose another name.']);
             }
             if ($existing === null && isset($data['overwrite_id'])) {
                 throw new DomainException('The playlist selected for replacement no longer matches this name. Review the name and submit again.');
             }
 
-            $trackCount = $plex->createPlaylist($data['title'], $data['library'], $data['seeds'], isset($data['rating']) ? (int) $data['rating'] : null, (int) $data['limit'], (float) ($data['sonic_distance'] ?? 0.5), $existing);
+            if ($automatic) {
+                $trackCount = $plex->createPlaylist($title, $data['library'], $selection['seeds'], null, (int) $data['limit'], (float) ($data['sonic_distance'] ?? 0.5), $existing, array_map('mb_strtolower', $selection['genres']), false);
+            } else {
+                $trackCount = $plex->createPlaylist($data['title'], $data['library'], $data['seeds'], isset($data['rating']) ? (int) $data['rating'] : null, (int) $data['limit'], (float) ($data['sonic_distance'] ?? 0.5), $existing);
+            }
         } catch (DomainException $exception) {
             return back()->withInput()->withErrors(['plex' => $exception->getMessage()]);
         } catch (ConnectionException|RequestException|RuntimeException $exception) {
@@ -173,8 +214,13 @@ class PlaylistController extends Controller
 
         $message = $existing === null ? 'Playlist created in Plex.' : 'Playlist replaced in Plex.';
         $message .= " {$trackCount} ".($trackCount === 1 ? 'track was' : 'tracks were').' submitted.';
+        if ($automatic) {
+            $message .= ' Playlist: '.$title.'. Selected genres: '.implode(', ', $selection['genres']).'.';
+        }
         if ($trackCount < (int) $data['limit']) {
-            $message .= ' Fewer tracks were available than requested; try more seeds, a broader sonic distance, or a lower rating.';
+            $message .= $automatic
+                ? ' Fewer tracks were available than requested; try again or choose a broader sonic distance.'
+                : ' Fewer tracks were available than requested; try more seeds, a broader sonic distance, or a lower rating.';
         }
 
         return redirect()->route('home')->with('success', $message);

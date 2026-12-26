@@ -169,6 +169,215 @@ class PlexPlaylistTest extends TestCase
         });
     }
 
+    public function test_automatic_playlist_samples_recent_tracks_and_combines_selected_genres_and_sonic_matches(): void
+    {
+        $this->fakePlex([
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => [
+                ['key' => '10', 'title' => 'Rock'], ['key' => '11', 'title' => 'Jazz'],
+                ['key' => '12', 'title' => 'Blues'], ['key' => '13', 'title' => 'Funk'],
+            ]]]),
+            '*/library/sections/1/all*' => fn (Request $request) => isset($request['sort'])
+                ? Http::response(['MediaContainer' => ['Metadata' => [
+                    ['ratingKey' => '42', 'lastViewedAt' => 100],
+                    ['ratingKey' => '44', 'lastViewedAt' => 90],
+                    ['ratingKey' => '46', 'lastViewedAt' => 80],
+                    ['ratingKey' => '48'],
+                ]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '60'], ['ratingKey' => '61']]]]),
+            '*/library/metadata/42/nearest*' => Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '50', 'type' => 'track', 'librarySectionID' => 1]]]]),
+            '*/library/metadata/44/nearest*' => Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '51', 'type' => 'track', 'librarySectionID' => 1]]]]),
+            '*/library/metadata/46/nearest*' => Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '52', 'type' => 'track', 'librarySectionID' => 1]]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [['type' => 'track', 'librarySectionID' => 1, 'Genre' => [['tag' => 'Rock']]]]]]),
+            '*/library/metadata/44' => Http::response(['MediaContainer' => ['Metadata' => [['type' => 'track', 'librarySectionID' => 1, 'Genre' => [['tag' => 'Jazz']]]]]]),
+            '*/library/metadata/46' => Http::response(['MediaContainer' => ['Metadata' => [['type' => 'track', 'librarySectionID' => 1, 'Genre' => [['tag' => 'Blues'], ['tag' => 'Funk']]]]]]),
+        ]);
+
+        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 4, 'sonic_distance' => '0.35'])
+            ->assertSessionHas('success', fn ($message) => str_contains($message, '4 tracks were submitted.')
+                && str_contains($message, 'Selected genres:') && str_contains($message, 'Rock') && str_contains($message, 'Funk'));
+        Http::assertSent(fn (Request $request) => ($request['sort'] ?? null) === 'lastViewedAt:desc'
+            && $request['X-Plex-Container-Size'] == 200);
+        Http::assertSent(fn (Request $request) => ($request['track.genre'] ?? null) === '10,11,12,13');
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/library/metadata/48'));
+        Http::assertSent(function (Request $request) {
+            if ($request->method() !== 'POST') {
+                return false;
+            }
+            parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
+            $ids = explode(',', basename($query['uri']));
+
+            return $query['title'] === 'Blues / Funk / Jazz / Rock Mix'
+                && count($ids) === 4 && count(array_unique($ids)) === 4
+                && array_intersect($ids, ['42', '44', '46']) === []
+                && in_array('60', $ids, true) && count(array_intersect($ids, ['50', '51', '52'])) === 3;
+        });
+    }
+
+    public function test_automatic_playlist_limits_selected_genres_and_supports_one_track(): void
+    {
+        $genres = ['Rock', 'Jazz', 'Blues', 'Funk', 'Soul'];
+        $this->fakePlex([
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => array_map(
+                fn ($index, $name) => ['key' => (string) ($index + 10), 'title' => $name], array_keys($genres), $genres
+            )]]),
+            '*/library/sections/1/all*' => fn (Request $request) => isset($request['sort'])
+                ? Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '60']]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => array_map(fn ($name) => ['tag' => $name], $genres),
+            ]]]]),
+        ]);
+        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 1])
+            ->assertSessionHas('success', fn ($message) => str_contains($message, '1 track was submitted.'));
+        Http::assertSent(fn (Request $request) => isset($request['track.genre'])
+            && count(explode(',', $request['track.genre'])) === 4);
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST'
+            && str_contains(urldecode($request->url()), '/library/metadata/60'));
+        $genreRequest = Http::recorded()->first(fn ($pair) => isset($pair[0]['track.genre']))[0];
+        $selected = array_map(fn ($key) => $genres[(int) $key - 10], explode(',', $genreRequest['track.genre']));
+        sort($selected, SORT_STRING | SORT_FLAG_CASE);
+        $title = implode(' / ', $selected).' Mix';
+        Http::assertSent(function (Request $request) use ($title) {
+            if ($request->method() !== 'POST') {
+                return false;
+            }
+            parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
+
+            return $query['title'] === $title;
+        });
+    }
+
+    public function test_automatic_playlist_samples_no_more_than_twenty_recent_tracks(): void
+    {
+        $this->fakePlex([
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => [
+                ['key' => '10', 'title' => 'Rock'], ['key' => '11', 'title' => 'Jazz'], ['key' => '12', 'title' => 'Blues'],
+            ]]]),
+            '*/library/sections/1/all*' => fn (Request $request) => isset($request['sort'])
+                ? Http::response(['MediaContainer' => ['Metadata' => array_map(
+                    fn ($id) => ['ratingKey' => (string) $id, 'lastViewedAt' => 100], range(100, 129)
+                )]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '60']]]]),
+            '*/library/metadata/*/nearest*' => Http::response(['MediaContainer' => ['Metadata' => []]]),
+            '*/library/metadata/*' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => [['tag' => 'Rock'], ['tag' => 'Jazz'], ['tag' => 'Blues']],
+            ]]]]),
+        ]);
+        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 1])
+            ->assertSessionHas('success', fn ($message) => str_contains($message, 'Rock')
+                && str_contains($message, 'Jazz') && str_contains($message, 'Blues'));
+        $metadataRequests = Http::recorded()->filter(fn ($pair) => preg_match('~/library/metadata/[0-9]+$~', $pair[0]->url()));
+        $this->assertCount(20, $metadataRequests);
+        Http::assertSent(fn (Request $request) => ($request['track.genre'] ?? null) === '10,11,12');
+    }
+
+    public function test_automatic_playlist_fails_without_three_recent_genres(): void
+    {
+        $this->fakePlex([
+            '*/library/sections/1/all*' => Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [['type' => 'track', 'librarySectionID' => 1, 'Genre' => [['tag' => 'Rock']]]]]]),
+        ]);
+        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 1])
+            ->assertSessionHasErrors('plex')->assertSessionMissing('success');
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
+
+    }
+
+    public function test_automatic_playlist_reports_malformed_history(): void
+    {
+        $this->fakePlex(['*/library/sections/1/all*' => Http::response(['MediaContainer' => ['Metadata' => 'invalid']])]);
+        $this->post('/playlists', ['form_context' => 'automatic', 'title' => 'Auto', 'library' => '1', 'limit' => 1])
+            ->assertSessionHasErrors('plex')->assertSessionMissing('success');
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
+    }
+
+    public function test_automatic_playlist_confirmation_preserves_the_sample_and_generated_name(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'Blues / Jazz / Rock Mix', 'playlistType' => 'audio'];
+        $this->fakePlex([
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '91']]]], 201),
+            '*/playlists/90' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response('', 204),
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => [
+                ['key' => '10', 'title' => 'Rock'], ['key' => '11', 'title' => 'Jazz'], ['key' => '12', 'title' => 'Blues'],
+            ]]]),
+            '*/library/sections/1/all*' => fn (Request $request) => isset($request['sort'])
+                ? Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '60']]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => [['tag' => 'Rock'], ['tag' => 'Jazz'], ['tag' => 'Blues']],
+            ]]]]),
+        ]);
+        $data = ['form_context' => 'automatic', 'library' => '1', 'limit' => 1];
+        $this->post('/playlists', $data)
+            ->assertSessionHasErrors('title')->assertSessionHas('overwrite_candidate')
+            ->assertSessionHasInput('title', $playlist['title']);
+        Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
+        $key = session('overwrite_candidate.automatic_key');
+        $this->get('/')->assertOk();
+        $this->post('/playlists', $data + [
+            'title' => $playlist['title'], 'automatic_key' => $key, 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid',
+        ])->assertSessionHas('success', fn ($message) => str_contains($message, 'Playlist replaced in Plex.')
+            && str_contains($message, $playlist['title']));
+        $historyRequests = Http::recorded()->filter(fn ($pair) => isset($pair[0]['sort']));
+        $this->assertCount(1, $historyRequests);
+        $writes = Http::recorded()->map(fn ($pair) => $pair[0])->filter(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']))->values();
+        $this->assertCount(2, $writes);
+        $this->assertSame('POST', $writes[0]->method());
+        $this->assertSame('DELETE', $writes[1]->method());
+    }
+
+    public function test_automatic_playlist_rejects_an_expired_confirmation(): void
+    {
+        $this->fakePlex();
+        $this->post('/playlists', [
+            'form_context' => 'automatic', 'title' => 'Mix', 'library' => '1', 'limit' => 1,
+            'automatic_key' => str_repeat('a', 32), 'overwrite_id' => '90', 'overwrite_guid' => 'old-guid',
+        ])->assertSessionHasErrors('plex')->assertSessionMissing('success');
+        Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE']));
+    }
+
+    public function test_automatic_playlist_can_use_an_edited_name_after_a_duplicate(): void
+    {
+        $playlist = ['ratingKey' => '90', 'guid' => 'old-guid', 'title' => 'Blues / Jazz / Rock Mix', 'playlistType' => 'audio'];
+        $this->fakePlex([
+            '*/playlists?*' => fn (Request $request) => $request->method() === 'GET'
+                ? Http::response(['MediaContainer' => ['Metadata' => [$playlist]]])
+                : Http::response(['MediaContainer' => []], 201),
+            '*/library/sections/1/genre*' => Http::response(['MediaContainer' => ['Directory' => [
+                ['key' => '10', 'title' => 'Rock'], ['key' => '11', 'title' => 'Jazz'], ['key' => '12', 'title' => 'Blues'],
+            ]]]),
+            '*/library/sections/1/all*' => fn (Request $request) => isset($request['sort'])
+                ? Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '42', 'lastViewedAt' => 100]]]])
+                : Http::response(['MediaContainer' => ['Metadata' => [['ratingKey' => '60']]]]),
+            '*/library/metadata/42' => Http::response(['MediaContainer' => ['Metadata' => [[
+                'type' => 'track', 'librarySectionID' => 1,
+                'Genre' => [['tag' => 'Rock'], ['tag' => 'Jazz'], ['tag' => 'Blues']],
+            ]]]]),
+        ]);
+        $data = ['form_context' => 'automatic', 'library' => '1', 'limit' => 1];
+        $this->post('/playlists', $data)->assertSessionHasErrors('title');
+        $key = session('overwrite_candidate.automatic_key');
+        $this->get('/')->assertOk();
+        $this->post('/playlists', $data + ['title' => 'My genre mix', 'automatic_key' => $key])
+            ->assertSessionHas('success', fn ($message) => str_contains($message, 'My genre mix'));
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'DELETE');
+        Http::assertSent(function (Request $request) {
+            if ($request->method() !== 'POST') {
+                return false;
+            }
+            parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
+
+            return $query['title'] === 'My genre mix';
+        });
+    }
+
     public function test_metadata_matches_work_without_sonic_results_and_search_later_pages(): void
     {
         $this->fakePlex([

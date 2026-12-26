@@ -1,5 +1,6 @@
 <script>
     import Builder from './Builder.svelte';
+    import AutomaticBuilder from './AutomaticBuilder.svelte';
     import PlaylistEditor from './PlaylistEditor.svelte';
     import { untrack } from 'svelte';
     let { data } = $props();
@@ -7,7 +8,7 @@
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
     let playlists = $state(initial.playlists);
     let editor = $state(initial.selectedPlaylist ? { playlist: initial.selectedPlaylist, items: initial.items, revision: initial.revision } : null);
-    let active = $state(initial.old.form_context === 'create' || initial.old.seeds?.length ? 'create' : (initial.selectedPlaylist || initial.playlistError ? 'edit' : 'search'));
+    let active = $state(initial.old.form_context === 'automatic' ? 'automatic' : (initial.old.form_context === 'create' || initial.old.seeds?.length ? 'create' : (initial.selectedPlaylist || initial.playlistError ? 'edit' : 'search')));
     let search = $state(''), busy = $state(false), loading = $state(false), locked = $state(false);
     let message = $state(initial.success ?? ''), error = $state(initial.playlistError ?? ''), selectRequest = 0;
     let userMenu, navigation, menuToggle;
@@ -125,8 +126,8 @@
     function tabKey(event, index) {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
-        const names = ['search', 'edit', 'create'];
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (index + (event.key === 'ArrowRight' ? 1 : -1) + 3) % 3;
+        const names = ['search', 'edit', 'create', 'automatic'];
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? names.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + names.length) % names.length;
         active = names[next];
         document.getElementById(names[next] + '-tab').focus();
     }
@@ -151,7 +152,7 @@
         </button>
         <div class="navigation {menuOpen ? 'open' : ''}" id="navigation" bind:this={navigation}>
             <div class="tabs" role="tablist" aria-label="Playlist sections">
-                {#each [{id: 'search', label: 'Search playlists'}, {id: 'edit', label: 'View and edit'}, {id: 'create', label: 'Create playlist'}] as tab, index}
+                {#each [{id: 'search', label: 'Search playlists'}, {id: 'edit', label: 'View and edit'}, {id: 'create', label: 'Create playlist'}, {id: 'automatic', label: 'Automatic playlist'}] as tab, index}
                     <button type="button" role="tab" id={tab.id + '-tab'} aria-controls={tab.id + '-panel'} aria-selected={active === tab.id} tabindex={active === tab.id ? 0 : -1} onclick={() => selectTab(tab.id)} onkeydown={event => tabKey(event, index)}>
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             {#if tab.id === 'search'}<circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/>
@@ -196,6 +197,7 @@
         {:else}<h2>View and edit playlist</h2>{#if !error}<p>Select a playlist in the search tab to view and edit it.</p>{/if}{/if}
     </div>
     <div class="panel" id="create-panel" role="tabpanel" aria-labelledby="create-tab" tabindex="0" hidden={active !== 'create'}><Builder {data} /></div>
+    <div class="panel" id="automatic-panel" role="tabpanel" aria-labelledby="automatic-tab" tabindex="0" hidden={active !== 'automatic'}><AutomaticBuilder {data} /></div>
 </main>
 
 <div class="toast {(!busy && !error) ? 'success' : ''}" hidden={!busy && !message && !error}>

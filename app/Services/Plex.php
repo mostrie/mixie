@@ -460,9 +460,91 @@ class Plex
         return array_values($suggestions);
     }
 
-    public function createPlaylist(string $title, string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance = 0.5, ?array $existing = null): int
+    public function sampleAutomaticPlaylist(string $library): array
     {
-        if (count($seeds) > $limit) {
+        if (! in_array($library, array_map('strval', array_column($this->libraries(), 'key')), true)) {
+            throw new DomainException('The selected music library is no longer available.');
+        }
+
+        $page = $this->container('/library/sections/' . $library . '/all', [
+            'type' => 10,
+            'sort' => 'lastViewedAt:desc',
+            'X-Plex-Container-Start' => 0,
+            'X-Plex-Container-Size' => 200,
+        ]);
+        $items = $page['Metadata'] ?? ((string) ($page['size'] ?? '') === '0' ? [] : null);
+        if (! is_array($items)) {
+            throw new RuntimeException('Plex returned an unexpected recent tracks response.');
+        }
+        $recent = [];
+        foreach ($items as $item) {
+            if (! is_array($item) || ! preg_match('/^[0-9]+$/', (string) ($item['ratingKey'] ?? ''))) {
+                throw new RuntimeException('Plex returned an unexpected recent tracks response.');
+            }
+            if (isset($item['lastViewedAt']) && ! is_numeric($item['lastViewedAt'])) {
+                throw new RuntimeException('Plex returned an unexpected recent tracks response.');
+            }
+            if (isset($item['lastViewedAt']) && (int) $item['lastViewedAt'] > 0) {
+                $recent[(string) $item['ratingKey']] = (string) $item['ratingKey'];
+            }
+        }
+        $recent = array_values($recent);
+        shuffle($recent);
+        $recent = array_slice($recent, 0, 20);
+
+        $choices = [];
+        foreach ($this->filterChoicesFor($library, 'genre') as $choice) {
+            if (is_string($choice['title']) && trim($choice['title']) !== '') {
+                $choices[mb_strtolower($choice['title'])] = $choice['title'];
+            }
+        }
+        $genres = [];
+        foreach ($recent as $id) {
+            $track = $this->trackMetadata($id);
+            if (! is_array($track) || ($track['type'] ?? null) !== 'track'
+                || (string) ($track['librarySectionID'] ?? '') !== $library
+                || (isset($track['ratingKey']) && (string) $track['ratingKey'] !== $id)) {
+                throw new RuntimeException('Plex returned an unexpected recent track response.');
+            }
+            if (isset($track['Genre']) && ! is_array($track['Genre'])) {
+                throw new RuntimeException('Plex returned an unexpected track genre response.');
+            }
+            foreach ($track['Genre'] ?? [] as $tag) {
+                if (! is_array($tag)) {
+                    throw new RuntimeException('Plex returned an unexpected track genre response.');
+                }
+                $name = $tag['tag'] ?? null;
+                if (is_string($name) && isset($choices[mb_strtolower($name)])) {
+                    $genres[mb_strtolower($name)][] = $id;
+                }
+            }
+        }
+        if (count($genres) < 3) {
+            throw new DomainException('The sampled recently played tracks have fewer than three available genres. Play more tagged music in this library and try again.');
+        }
+
+        $selected = array_keys($genres);
+        shuffle($selected);
+        $selected = array_slice($selected, 0, min(4, count($selected)));
+        sort($selected);
+        $seeds = [];
+        foreach ($selected as $genre) {
+            $seeds[$genres[$genre][0]] = $genres[$genre][0];
+        }
+        return [
+            'seeds' => array_values($seeds),
+            'genres' => array_map(fn ($genre) => $choices[$genre], $selected),
+        ];
+    }
+
+    public function automaticPlaylistTitle(array $genres): string
+    {
+        return implode(' / ', array_map(fn ($genre) => mb_substr(trim($genre), 0, 32), $genres)) . ' Mix';
+    }
+
+    public function createPlaylist(string $title, string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance = 0.5, ?array $existing = null, ?array $selectedGenres = null, bool $includeSeeds = true): int
+    {
+        if ($includeSeeds && count($seeds) > $limit) {
             throw new DomainException('Maximum tracks must be at least the number of selected seeds.');
         }
 
@@ -471,9 +553,9 @@ class Plex
             throw new DomainException('The selected music library is no longer available.');
         }
 
-        $trackIds = $this->matchingTracks($library, $seeds, $rating, $limit, $sonicDistance);
+        $trackIds = $this->matchingTracks($library, $seeds, $rating, $limit, $sonicDistance, genreFirst: ! $includeSeeds, selectedGenres: $selectedGenres, includeSeeds: $includeSeeds);
         if ($trackIds === []) {
-            throw new DomainException('Select at least one seed track.');
+            throw new DomainException($includeSeeds ? 'Select at least one seed track.' : 'No matching tracks were found for the sampled recent tracks.');
         }
 
         $machineId = $this->machineIdentifier();
@@ -522,7 +604,7 @@ class Plex
         return count($trackIds);
     }
 
-    private function matchingTracks(string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance, array $excluded = [], bool $genreFirst = false): array
+    private function matchingTracks(string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance, array $excluded = [], bool $genreFirst = false, ?array $selectedGenres = null, bool $includeSeeds = true): array
     {
         $excluded = array_values(array_unique(array_merge($seeds, $excluded)));
         $genres = [];
@@ -544,8 +626,12 @@ class Plex
             }
         }
 
-        if (count($seeds) === $limit) {
+        if ($includeSeeds && count($seeds) === $limit) {
             return $seeds;
+        }
+
+        if ($selectedGenres !== null) {
+            $genres = array_fill_keys($selectedGenres, true);
         }
 
         $sources = [];
@@ -600,7 +686,7 @@ class Plex
             }
         }
 
-        $result = array_combine($seeds, $seeds);
+        $result = $includeSeeds ? array_combine($seeds, $seeds) : [];
         while ($sources !== [] && count($result) < $limit) {
             foreach ($sources as $index => &$source) {
                 while ($source !== []) {

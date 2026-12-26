@@ -135,7 +135,7 @@
             {#each suggestions as track (track.id)}<button type="button" class="secondary" onclick={() => addSeed(track)}>+ {track.title} — {track.artist} · {track.album}</button>{/each}
         </div>
         <p>Mixie includes all selected seeds and combines sonic matches with tracks sharing any seed genre. The minimum rating applies only to additional tracks; the maximum must accommodate all seeds. Lower distances are more similar; sonic matches require Plex sonic analysis. The resulting regular playlist does not update automatically.</p>
-        {#if data.overwriteCandidate}
+        {#if data.overwriteCandidate && initial.old.form_context !== 'automatic'}
             <div class="notice"><label class="choice"><input type="checkbox" name="overwrite_id" value={data.overwriteCandidate.ratingKey}> Replace the existing playlist "{data.overwriteCandidate.title}" in Plex.</label><input type="hidden" name="overwrite_guid" value={data.overwriteCandidate.guid}></div>
         {/if}
         <button class="submit" type="submit" disabled={!seeds.length || submitting}>{submitting ? 'Creating playlist...' : 'Create playlist'}</button>

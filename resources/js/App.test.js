@@ -47,6 +47,32 @@ afterEach(async () => {
 });
 
 describe('Svelte playlist interface', () => {
+    it('explains that automatic playlist names are generated from the selected genres', async () => {
+        render();
+        await tick();
+        expect(document.querySelector('#automatic-panel').textContent).toContain('name is generated from the selected genres');
+        expect(document.querySelector('#automatic-title')).toBeNull();
+    });
+
+    it('restores the automatic creation form and its overwrite confirmation after an error', async () => {
+        render({
+            old: { form_context: 'automatic', title: 'Recent mix', library: '1', limit: 25, sonic_distance: '0.35' },
+            overwriteCandidate: { ratingKey: '90', guid: 'guid', title: 'Recent mix', automatic_key: 'confirmation-key' },
+        });
+        await tick();
+
+        expect(document.querySelector('#automatic-panel').hidden).toBe(false);
+        expect(document.querySelector('#automatic-title').value).toBe('Recent mix');
+        expect(document.querySelector('#automatic-limit').value).toBe('25');
+        expect(document.querySelector('#automatic-distance').value).toBe('0.35');
+        expect(document.querySelector('#automatic-panel [name="overwrite_id"]').value).toBe('90');
+        expect(document.querySelector('#automatic-panel [name="automatic_key"]').value).toBe('confirmation-key');
+        expect(document.querySelector('#create-panel [name="overwrite_id"]')).toBeNull();
+        document.querySelector('#automatic-tab').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        await tick();
+        expect(document.activeElement.id).toBe('search-tab');
+    });
+
     it('opens the compact navigation and closes it after selecting a section or pressing Escape', async () => {
         render();
         await tick();
