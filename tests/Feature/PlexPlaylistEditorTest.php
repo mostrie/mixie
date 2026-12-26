@@ -304,6 +304,32 @@ class PlexPlaylistEditorTest extends TestCase
         Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
     }
 
+    public function test_playlist_suggestions_reuse_cached_seed_metadata(): void
+    {
+        $revision = hash('sha256', '101');
+        Http::fake(function (Request $request) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            $container = match ($path) {
+                '/playlists/90' => ['Metadata' => [$this->playlist]],
+                '/playlists/90/items' => ['Metadata' => [['playlistItemID' => 101, 'ratingKey' => '42']]],
+                '/library/metadata/42' => ['Metadata' => [[
+                    'ratingKey' => '42', 'type' => 'track', 'librarySectionID' => 1,
+                ]]],
+                '/library/metadata/42/nearest' => ['Metadata' => []],
+                default => throw new \RuntimeException('Unexpected mocked Plex request.'),
+            };
+
+            return Http::response(['MediaContainer' => $container]);
+        });
+
+        $this->getJson('/playlists/90/suggestions?revision='.$revision)->assertOk()->assertExactJson([]);
+
+        $seedMetadataRequests = Http::recorded()
+            ->map(fn ($pair) => $pair[0])
+            ->filter(fn (Request $request) => parse_url($request->url(), PHP_URL_PATH) === '/library/metadata/42');
+        $this->assertCount(1, $seedMetadataRequests);
+    }
+
     public function test_playlist_suggestions_sample_at_most_twenty_distinct_tracks(): void
     {
         $this->items = array_map(fn ($id) => ['playlistItemID' => $id, 'ratingKey' => (string) $id], range(1, 21));
@@ -323,8 +349,12 @@ class PlexPlaylistEditorTest extends TestCase
         $revision = hash('sha256', implode(',', range(1, 21)));
         $this->getJson('/playlists/90/suggestions?revision='.$revision)->assertOk()->assertExactJson([]);
         Http::assertSentCount(42);
-        Http::assertSent(fn (Request $request) => parse_url($request->url(), PHP_URL_PATH) === '/library/metadata/1/nearest');
-        Http::assertSent(fn (Request $request) => parse_url($request->url(), PHP_URL_PATH) === '/library/metadata/21/nearest');
+        $nearestPaths = Http::recorded()
+            ->map(fn ($pair) => parse_url($pair[0]->url(), PHP_URL_PATH))
+            ->filter(fn (string $path) => preg_match('#^/library/metadata/\d+/nearest$#', $path) === 1)
+            ->values();
+        $this->assertCount(20, $nearestPaths);
+        $this->assertCount(20, array_unique($nearestPaths->all()));
     }
 
     public function test_genre_matches_are_included_even_with_twenty_sonic_seeds(): void

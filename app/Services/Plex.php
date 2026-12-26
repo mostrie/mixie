@@ -14,6 +14,8 @@ use RuntimeException;
 
 class Plex
 {
+    private array $trackMetadataCache = [];
+
     private function client(): PendingRequest
     {
         $url = config('services.plex.url');
@@ -72,23 +74,25 @@ class Plex
     {
         $container = $this->container('/library/sections');
 
-        return array_values(array_filter($container['Directory'] ?? [], fn ($library) => ($library['type'] ?? null) === 'artist'));
+        return array_values(array_filter($container['Directory'] ?? [], fn($library) => ($library['type'] ?? null) === 'artist'));
     }
 
     public function playlists(): array
     {
         $container = $this->container('/playlists', ['playlistType' => 'audio']);
 
-        return array_values(array_filter($container['Metadata'] ?? [], fn ($playlist) => ($playlist['playlistType'] ?? null) === 'audio'));
+        return array_values(array_filter($container['Metadata'] ?? [], fn($playlist) => ($playlist['playlistType'] ?? null) === 'audio'));
     }
 
     public function playlist(string $id): array
     {
-        $playlist = $this->container('/playlists/'.$id)['Metadata'][0] ?? null;
-        if (! is_array($playlist) || (string) ($playlist['ratingKey'] ?? '') !== $id
+        $playlist = $this->container('/playlists/' . $id)['Metadata'][0] ?? null;
+        if (
+            ! is_array($playlist) || (string) ($playlist['ratingKey'] ?? '') !== $id
             || ($playlist['playlistType'] ?? null) !== 'audio'
             || ! is_string($playlist['guid'] ?? null) || $playlist['guid'] === ''
-            || ! is_string($playlist['title'] ?? null)) {
+            || ! is_string($playlist['title'] ?? null)
+        ) {
             throw new DomainException('The selected audio playlist is no longer available or has invalid identifiers.');
         }
 
@@ -100,8 +104,9 @@ class Plex
         $items = [];
         $offset = 0;
         do {
-            $page = $this->container('/playlists/'.$id.'/items', [
-                'X-Plex-Container-Start' => $offset, 'X-Plex-Container-Size' => 200,
+            $page = $this->container('/playlists/' . $id . '/items', [
+                'X-Plex-Container-Start' => $offset,
+                'X-Plex-Container-Size' => 200,
             ]);
             $metadata = $page['Metadata'] ?? ((string) ($page['size'] ?? '') === '0' ? [] : null);
             if (! is_array($metadata)) {
@@ -139,7 +144,7 @@ class Plex
 
         return [
             'playlist' => array_intersect_key($playlist, array_flip(['ratingKey', 'guid', 'title', 'playlistType', 'smart', 'leafCount'])),
-            'items' => array_map(fn ($item) => array_intersect_key($item, array_flip(['playlistItemID', 'ratingKey', 'title', 'grandparentTitle', 'parentTitle'])), $items),
+            'items' => array_map(fn($item) => array_intersect_key($item, array_flip(['playlistItemID', 'ratingKey', 'title', 'grandparentTitle', 'parentTitle'])), $items),
             'revision' => $this->playlistRevision($items),
         ];
     }
@@ -161,13 +166,13 @@ class Plex
         if ($duplicate !== null && ((string) $duplicate['ratingKey'] !== $id || $duplicate['guid'] !== $guid)) {
             throw new DomainException('An audio playlist with this name already exists. Choose another name.');
         }
-        $this->confirmWrite($this->client()->put('/playlists/'.$id.'?'.http_build_query(['title' => $newTitle], '', '&', PHP_QUERY_RFC3986))->throw());
+        $this->confirmWrite($this->client()->put('/playlists/' . $id . '?' . http_build_query(['title' => $newTitle], '', '&', PHP_QUERY_RFC3986))->throw());
     }
 
     public function deletePlaylist(string $id, string $guid, string $title): void
     {
         $this->editPlaylist($id, $guid, $title);
-        $this->confirmWrite($this->client()->delete('/playlists/'.$id)->throw());
+        $this->confirmWrite($this->client()->delete('/playlists/' . $id)->throw());
     }
 
     public function editPlaylistItem(string $id, string $guid, string $title, string $itemId, string $revision, string $action, ?string $afterId = null): void
@@ -186,7 +191,7 @@ class Plex
             throw new DomainException('The selected track is no longer in this playlist.');
         }
         if ($action === 'remove') {
-            $this->confirmWrite($this->client()->delete('/playlists/'.$id.'/items/'.$itemId)->throw());
+            $this->confirmWrite($this->client()->delete('/playlists/' . $id . '/items/' . $itemId)->throw());
 
             return;
         }
@@ -204,9 +209,9 @@ class Plex
             'move' => $afterId,
             default => throw new DomainException('Invalid playlist action.'),
         };
-        $path = '/playlists/'.$id.'/items/'.$itemId.'/move';
+        $path = '/playlists/' . $id . '/items/' . $itemId . '/move';
         if ($after !== null) {
-            $path .= '?'.http_build_query(['after' => $after]);
+            $path .= '?' . http_build_query(['after' => $after]);
         }
         $this->confirmWrite($this->client()->put($path)->throw());
     }
@@ -231,17 +236,19 @@ class Plex
             }
         }
 
-        $track = $this->container('/library/metadata/'.$trackId)['Metadata'][0] ?? null;
+        $track = $this->container('/library/metadata/' . $trackId)['Metadata'][0] ?? null;
         if (! is_array($track)) {
             throw new RuntimeException('Plex returned an unexpected track response.');
         }
-        if ((string) ($track['ratingKey'] ?? '') !== $trackId || ($track['type'] ?? null) !== 'track'
-            || ! in_array((string) ($track['librarySectionID'] ?? ''), array_map('strval', array_column($this->libraries(), 'key')), true)) {
+        if (
+            (string) ($track['ratingKey'] ?? '') !== $trackId || ($track['type'] ?? null) !== 'track'
+            || ! in_array((string) ($track['librarySectionID'] ?? ''), array_map('strval', array_column($this->libraries(), 'key')), true)
+        ) {
             throw new DomainException('The selected track is no longer available in a music library.');
         }
 
-        $uri = 'server://'.$this->machineIdentifier().'/com.plexapp.plugins.library/library/metadata/'.$trackId;
-        $path = '/playlists/'.$id.'/items?'.http_build_query(['uri' => $uri], '', '&', PHP_QUERY_RFC3986);
+        $uri = 'server://' . $this->machineIdentifier() . '/com.plexapp.plugins.library/library/metadata/' . $trackId;
+        $path = '/playlists/' . $id . '/items?' . http_build_query(['uri' => $uri], '', '&', PHP_QUERY_RFC3986);
         $this->confirmWrite($this->client()->put($path)->throw());
     }
 
@@ -269,15 +276,17 @@ class Plex
             return [];
         }
 
-        $count = min(20, count($ids));
+        shuffle($ids);
+        $count = min(10, count($ids));
         $libraries = [];
         for ($i = 0; $i < $count; $i++) {
-            $index = $count === 1 ? 0 : (int) floor($i * (count($ids) - 1) / ($count - 1));
-            $seed = $ids[$index];
-            $track = $this->container('/library/metadata/'.$seed)['Metadata'][0] ?? null;
+            $seed = $ids[$i];
+            $track = $this->trackMetadata($seed);
             $library = (string) ($track['librarySectionID'] ?? '');
-            if (! is_array($track) || ($track['type'] ?? null) !== 'track' || ! preg_match('/^[0-9]+$/', $library)
-                || (isset($track['ratingKey']) && (string) $track['ratingKey'] !== $seed)) {
+            if (
+                ! is_array($track) || ($track['type'] ?? null) !== 'track' || ! preg_match('/^[0-9]+$/', $library)
+                || (isset($track['ratingKey']) && (string) $track['ratingKey'] !== $seed)
+            ) {
                 throw new RuntimeException('Plex returned an unexpected track response.');
             }
             $libraries[$library][$seed] = $track;
@@ -287,7 +296,7 @@ class Plex
         $candidateLibraries = [];
         foreach ($libraries as $library => $tracks) {
             $seeds = array_map('strval', array_keys($tracks));
-            $matches = $this->matchingTracks((string) $library, $seeds, null, count($seeds) + 20, 0.5, excluded: $ids, seedTracks: $tracks, genreFirst: true);
+            $matches = $this->matchingTracks((string) $library, $seeds, null, 20, 0.3, excluded: $ids);
             $source = array_values(array_diff($matches, $seeds));
             foreach ($source as $trackId) {
                 $candidateLibraries[$trackId][(string) $library] = true;
@@ -314,9 +323,11 @@ class Plex
 
         $suggestions = [];
         foreach ($matches as $trackId) {
-            $track = $this->container('/library/metadata/'.$trackId)['Metadata'][0] ?? null;
-            if (! is_array($track) || (string) ($track['ratingKey'] ?? '') !== $trackId || ($track['type'] ?? null) !== 'track'
-                || ! isset($candidateLibraries[$trackId][(string) ($track['librarySectionID'] ?? '')])) {
+            $track = $this->container('/library/metadata/' . $trackId)['Metadata'][0] ?? null;
+            if (
+                ! is_array($track) || (string) ($track['ratingKey'] ?? '') !== $trackId || ($track['type'] ?? null) !== 'track'
+                || ! isset($candidateLibraries[$trackId][(string) ($track['librarySectionID'] ?? '')])
+            ) {
                 throw new RuntimeException('Plex returned an unexpected track response.');
             }
             $suggestions[] = $this->trackSummary($track);
@@ -354,7 +365,7 @@ class Plex
 
     public function findPlaylist(string $title): ?array
     {
-        $matches = array_values(array_filter($this->playlists(), fn ($playlist) => isset($playlist['title'])
+        $matches = array_values(array_filter($this->playlists(), fn($playlist) => isset($playlist['title'])
             && mb_strtolower(trim($playlist['title'])) === mb_strtolower(trim($title))));
 
         if (count($matches) > 1) {
@@ -381,22 +392,25 @@ class Plex
 
     private function filterChoicesFor(string $library, string $filter): array
     {
-        $container = $this->container('/library/sections/'.$library.'/'.$filter, ['type' => 10]);
+        $container = $this->container('/library/sections/' . $library . '/' . $filter, ['type' => 10]);
         $choices = $container['Directory'] ?? ((string) ($container['size'] ?? '') === '0' ? [] : null);
         if (! is_array($choices)) {
             throw new RuntimeException('Plex returned an unexpected filter response.');
         }
 
-        return array_values(array_filter($choices, fn ($choice) => is_array($choice) && isset($choice['key'], $choice['title']) && preg_match('/^[0-9]+$/', (string) $choice['key'])));
+        return array_values(array_filter($choices, fn($choice) => is_array($choice) && isset($choice['key'], $choice['title']) && preg_match('/^[0-9]+$/', (string) $choice['key'])));
     }
 
     public function searchSeeds(string $library, string $search): array
     {
-        $container = $this->container('/library/sections/'.$library.'/all', [
-            'type' => 10, 'title' => $search, 'X-Plex-Container-Start' => 0, 'X-Plex-Container-Size' => 20,
+        $container = $this->container('/library/sections/' . $library . '/all', [
+            'type' => 10,
+            'title' => $search,
+            'X-Plex-Container-Start' => 0,
+            'X-Plex-Container-Size' => 20,
         ]);
 
-        return array_map(fn ($track) => [
+        return array_map(fn($track) => [
             'id' => (string) $track['ratingKey'],
             'title' => $track['title'] ?? 'Untitled',
             'artist' => $track['grandparentTitle'] ?? 'Unknown artist',
@@ -406,7 +420,7 @@ class Plex
 
     public function suggestSeeds(string $library, string $seed, float $sonicDistance): array
     {
-        $metadata = $this->container('/library/metadata/'.$seed)['Metadata'] ?? null;
+        $metadata = $this->container('/library/metadata/' . $seed)['Metadata'] ?? null;
         if (! is_array($metadata)) {
             throw new RuntimeException('Plex returned an unexpected track response.');
         }
@@ -416,7 +430,7 @@ class Plex
             throw new DomainException('The selected seed track is not in this music library.');
         }
 
-        $container = $this->container('/library/metadata/'.$seed.'/nearest', [
+        $container = $this->container('/library/metadata/' . $seed . '/nearest', [
             'limit' => 8,
             'maxDistance' => $sonicDistance,
         ]);
@@ -432,9 +446,11 @@ class Plex
             }
 
             $id = (string) ($match['ratingKey'] ?? '');
-            if (! preg_match('/^[0-9]+$/', $id) || $id === $seed
+            if (
+                ! preg_match('/^[0-9]+$/', $id) || $id === $seed
                 || ($match['type'] ?? null) !== 'track' || (string) ($match['librarySectionID'] ?? '') !== $library
-                || isset($suggestions[$id])) {
+                || isset($suggestions[$id])
+            ) {
                 continue;
             }
 
@@ -463,14 +479,15 @@ class Plex
         $machineId = $this->machineIdentifier();
         $current = $this->findPlaylist($title);
         if (($current['ratingKey'] ?? null) !== ($existing['ratingKey'] ?? null)
-            || ($current['guid'] ?? null) !== ($existing['guid'] ?? null)) {
+            || ($current['guid'] ?? null) !== ($existing['guid'] ?? null)
+        ) {
             throw new DomainException('The matching playlist changed. Review its current contents in Plex and submit again.');
         }
 
-        $root = 'server://'.$machineId.'/com.plexapp.plugins.library';
-        $uri = $root.'/library/metadata/'.implode(',', $trackIds);
+        $root = 'server://' . $machineId . '/com.plexapp.plugins.library';
+        $uri = $root . '/library/metadata/' . implode(',', $trackIds);
         $parameters = http_build_query(['type' => 'audio', 'title' => $title, 'smart' => 0, 'uri' => $uri], '', '&', PHP_QUERY_RFC3986);
-        $response = $this->client()->post('/playlists?'.$parameters)->throw();
+        $response = $this->client()->post('/playlists?' . $parameters)->throw();
         if (! $response->successful()) {
             throw new RuntimeException('Plex did not confirm playlist creation.');
         }
@@ -483,17 +500,19 @@ class Plex
             }
 
             try {
-                $original = $this->container('/playlists/'.$existing['ratingKey'])['Metadata'][0] ?? [];
-                if ((string) ($original['ratingKey'] ?? '') !== (string) $existing['ratingKey']
+                $original = $this->container('/playlists/' . $existing['ratingKey'])['Metadata'][0] ?? [];
+                if (
+                    (string) ($original['ratingKey'] ?? '') !== (string) $existing['ratingKey']
                     || ($original['guid'] ?? null) !== $existing['guid']
-                    || ($original['title'] ?? null) !== $existing['title']) {
+                    || ($original['title'] ?? null) !== $existing['title']
+                ) {
                     throw new RuntimeException('The original playlist changed during replacement.');
                 }
-                $deleted = $this->client()->delete('/playlists/'.$existing['ratingKey'])->throw();
+                $deleted = $this->client()->delete('/playlists/' . $existing['ratingKey'])->throw();
                 if (! $deleted->successful()) {
                     throw new RuntimeException('Plex did not confirm removal of the original playlist.');
                 }
-            } catch (ConnectionException|RequestException|RuntimeException $exception) {
+            } catch (ConnectionException | RequestException | RuntimeException $exception) {
                 report($exception);
 
                 throw new DomainException('The new playlist was created, but removal of the original could not be confirmed. Check Plex before retrying.');
@@ -503,12 +522,12 @@ class Plex
         return count($trackIds);
     }
 
-    private function matchingTracks(string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance, array $excluded = [], ?array $seedTracks = null, bool $genreFirst = false): array
+    private function matchingTracks(string $library, array $seeds, ?int $rating, int $limit, float $sonicDistance, array $excluded = [], bool $genreFirst = false): array
     {
         $excluded = array_values(array_unique(array_merge($seeds, $excluded)));
         $genres = [];
         foreach ($seeds as $seed) {
-            $track = $seedTracks === null ? ($this->container('/library/metadata/'.$seed)['Metadata'][0] ?? []) : $seedTracks[$seed];
+            $track = $this->trackMetadata($seed) ?? [];
             if (! is_array($track) || ($track['type'] ?? null) !== 'track' || (string) ($track['librarySectionID'] ?? '') !== $library) {
                 throw new DomainException('A selected seed track is not in this music library.');
             }
@@ -531,7 +550,7 @@ class Plex
 
         $sources = [];
         foreach ($seeds as $seed) {
-            $nearest = $this->container('/library/metadata/'.$seed.'/nearest', ['limit' => 500, 'maxDistance' => $sonicDistance]);
+            $nearest = $this->container('/library/metadata/' . $seed . '/nearest', ['limit' => 500, 'maxDistance' => $sonicDistance]);
             $nearestItems = $nearest['Metadata'] ?? ((string) ($nearest['size'] ?? '') === '0' ? [] : null);
             if (! is_array($nearestItems)) {
                 throw new RuntimeException('Plex returned an unexpected sonic search response.');
@@ -559,7 +578,7 @@ class Plex
             }
             $matches = array_fill_keys($this->libraryTracks($library, $ratingQuery, $excluded, null, $candidates), true);
             foreach ($sources as &$source) {
-                $source = array_values(array_filter($source, fn ($id) => isset($matches[$id])));
+                $source = array_values(array_filter($source, fn($id) => isset($matches[$id])));
             }
             unset($source);
         }
@@ -604,13 +623,23 @@ class Plex
         return array_values($result);
     }
 
+    private function trackMetadata(string $id): mixed
+    {
+        if (! array_key_exists($id, $this->trackMetadataCache)) {
+            $this->trackMetadataCache[$id] = $this->container('/library/metadata/' . $id)['Metadata'][0] ?? null;
+        }
+
+        return $this->trackMetadataCache[$id];
+    }
+
     private function libraryTracks(string $library, array $filters, array $seeds, ?int $limit, ?array $candidates = null): array
     {
         $matches = [];
         $offset = 0;
         while ($candidates === null || $candidates !== []) {
-            $page = $this->container('/library/sections/'.$library.'/all', ['type' => 10] + $filters + [
-                'X-Plex-Container-Start' => $offset, 'X-Plex-Container-Size' => 200,
+            $page = $this->container('/library/sections/' . $library . '/all', ['type' => 10] + $filters + [
+                'X-Plex-Container-Start' => $offset,
+                'X-Plex-Container-Size' => 200,
             ]);
             $items = $page['Metadata'] ?? ((string) ($page['size'] ?? '') === '0' ? [] : null);
             if (! is_array($items)) {
